@@ -1,15 +1,53 @@
 import React, { useEffect, useState } from "react";
-import { getOrders, loadOrders, updateOrderStatus } from "../utils/orders";
-import { addProduct, deleteProduct, getProducts, loadProducts, updateProduct, uploadProductImage } from "../utils/products";
+import {
+  approveOrderSubmission,
+  deleteOrder,
+  editOrder,
+  getOrders,
+  loadOrderSubmissions,
+  loadOrders,
+  rejectOrderSubmission,
+  updateOrderStatus,
+} from "../utils/orders";
+import { addProduct, deleteProduct, getProducts, loadProducts, updateProduct, uploadProductImage, uploadProductVideo } from "../utils/products";
 import { getHeroImages, loadHeroImages, saveHeroImages } from "../utils/siteSettings";
-import { notifyMetaPixelSettingsChanged } from "../utils/metaPixel";
+import { notifyMetaPixelSettingsChanged, sendMetaCapiPurchase } from "../utils/metaPixel";
 import { supabase } from "../lib/supabase";
+import { getCategories, getCategorySlug, saveCategories } from "../utils/categories";
+import { convertImageToWebP } from "../utils/media";
+import {
+  getNavbarPages,
+  loadNavbarConfiguration,
+  saveNavbarPages,
+} from "../utils/navigation";
 
 const formatOrderDate = (createdAt) => {
   const date = new Date(createdAt);
   return Number.isNaN(date.getTime())
     ? "—"
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+};
+
+const formatOrderTime = (createdAt) => {
+  const date = new Date(createdAt);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(date);
+};
+
+const getOrderDateKey = (createdAt) => {
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return "unknown";
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+};
+
+const formatOrderDay = (dateKey) => {
+  if (dateKey === "unknown") return "Date unavailable";
+  const [year, month, day] = dateKey.split("-").map(Number);
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "full" })
+    .format(new Date(year, month - 1, day, 12));
 };
 
 const getMetaPixelSettingsError = (error, action) => {
@@ -30,8 +68,17 @@ const Admin = () => {
   const [activeMenu, setActiveMenu] = useState("Dashboard");
   const [orders, setOrders] = useState(getOrders);
   const [ordersError, setOrdersError] = useState("");
+  const [ordersNotice, setOrdersNotice] = useState("");
+  const [editingOrder, setEditingOrder] = useState(null);
+  const [isSavingEditedOrder, setIsSavingEditedOrder] = useState(false);
   const [hasLoadedOrders, setHasLoadedOrders] = useState(false);
   const isLoadingOrders = isAuthenticated && !hasLoadedOrders;
+  const [orderSubmissions, setOrderSubmissions] = useState([]);
+  const [submissionsError, setSubmissionsError] = useState("");
+  const [submissionsNotice, setSubmissionsNotice] = useState("");
+  const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(true);
+  const [reviewingSubmissionId, setReviewingSubmissionId] = useState("");
+  const [purchaseRetryId, setPurchaseRetryId] = useState("");
   const [products, setProducts] = useState(getProducts);
   const [editingProduct, setEditingProduct] = useState(null);
   const [search, setSearch] = useState("");
@@ -42,6 +89,19 @@ const Admin = () => {
   const [heroImageError, setHeroImageError] = useState("");
   const [heroImageNotice, setHeroImageNotice] = useState("");
   const [isSavingHeroImage, setIsSavingHeroImage] = useState(false);
+  const [categories, setCategories] = useState(getCategories);
+  const [categoryName, setCategoryName] = useState("");
+  const [categoryNameEdits, setCategoryNameEdits] = useState({});
+  const [categoryError, setCategoryError] = useState("");
+  const [categoryNotice, setCategoryNotice] = useState("");
+  const [isSavingCategory, setIsSavingCategory] = useState(false);
+  const [isLoadingCategories, setIsLoadingCategories] = useState(true);
+  const [navbarPages, setNavbarPages] = useState(getNavbarPages);
+  const [navbarError, setNavbarError] = useState("");
+  const [navbarNotice, setNavbarNotice] = useState("");
+  const [isSavingNavbar, setIsSavingNavbar] = useState(false);
+  const [isLoadingNavbar, setIsLoadingNavbar] = useState(true);
+  const [hasLoadedNavbar, setHasLoadedNavbar] = useState(false);
   const [metaPixelSettings, setMetaPixelSettings] = useState({
     enabled: false,
     pixelId: "",
@@ -181,10 +241,53 @@ const Admin = () => {
         if (active) setProductError(`Could not load the Supabase catalog: ${error.message}`);
       });
 
+    loadNavbarConfiguration()
+      .then(({ categories: savedCategories, pages }) => {
+        if (!active) return;
+        setCategories(savedCategories);
+        setNavbarPages(pages);
+        setHasLoadedNavbar(true);
+      })
+      .catch((error) => {
+        if (active) {
+          setCategoryError(`Could not load categories: ${error.message}`);
+          setNavbarError(`Could not load navbar pages: ${error.message}`);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setIsLoadingCategories(false);
+          setIsLoadingNavbar(false);
+        }
+      });
+
     return () => {
       active = false;
     };
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated || activeMenu !== "Order Review") return undefined;
+
+    let active = true;
+    loadOrderSubmissions()
+      .then((submissions) => {
+        if (active) {
+          setOrderSubmissions(submissions);
+          setSubmissionsError("");
+        }
+      })
+      .catch((error) => {
+        if (active) setSubmissionsError(`Could not load order requests: ${error.message}`);
+      })
+      .finally(() => {
+        if (active) setIsLoadingSubmissions(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [activeMenu, isAuthenticated]);
 
   const customers = Object.values(orders.reduce((customerMap, order) => {
     const customer = customerMap[order.phone] || {
@@ -203,13 +306,264 @@ const Admin = () => {
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
+  const groupedOrders = filteredOrders.reduce((groups, order) => {
+    const dateKey = getOrderDateKey(order.createdAt);
+    if (!groups.has(dateKey)) groups.set(dateKey, []);
+    groups.get(dateKey).push(order);
+    return groups;
+  }, new Map());
+  const sortedOrderGroups = [...groupedOrders.entries()].sort(([firstDate], [secondDate]) => {
+    if (firstDate === "unknown") return 1;
+    if (secondDate === "unknown") return -1;
+    return secondDate.localeCompare(firstDate);
+  });
+  const productCategoryOptions = [...new Map(
+    ["T-Shirt", "Wallet", ...categories.map((category) => category.name), ...products.map((product) => product.category)]
+      .filter((name) => typeof name === "string" && name.trim())
+      .map((name) => [name.trim().toLocaleLowerCase(), name.trim()]),
+  ).values()];
+  const getCategoryProductType = (categoryName) => {
+    const normalizedCategory = categoryName.toLocaleLowerCase();
+    const categorySettings = categories.find(
+      (item) => item.name.toLocaleLowerCase() === normalizedCategory,
+    );
+    const existingProduct = products.find(
+      (product) => product.category?.trim().toLocaleLowerCase() === normalizedCategory,
+    );
+    return categorySettings?.productType
+      || (normalizedCategory === "wallet" ? "wallet" : null)
+      || existingProduct?.type
+      || "shirt";
+  };
+  const productPageOptions = productCategoryOptions.map((category) => {
+    return { category, type: getCategoryProductType(category), value: category };
+  });
 
   const handleStatusChange = async (orderId, status) => {
     setOrdersError("");
+    setOrdersNotice("");
     try {
-      setOrders(await updateOrderStatus(orderId, status));
+      const updatedOrders = await updateOrderStatus(orderId, status);
+      if (updatedOrders) {
+        setOrders(updatedOrders);
+      } else {
+        try {
+          setOrders(await loadOrders());
+        } catch (error) {
+          setOrdersError(`Order status was updated, but the order list could not be refreshed: ${error.message}`);
+        }
+      }
+      try {
+        setProducts(await loadProducts());
+      } catch (error) {
+        setProductError(`Order status was updated, but product stock could not be refreshed: ${error.message}`);
+      }
     } catch (error) {
       setOrdersError(`Could not update order status: ${error.message}`);
+    }
+  };
+
+  const handleOpenOrderEditor = (order) => {
+    setOrdersError("");
+    setOrdersNotice("");
+    const productType = products.find((product) => product.id === order.productId)?.type;
+    const currentSizeIsValid = ["S", "M", "L", "XL", "XXL"].includes(order.size);
+    let initialSize = currentSizeIsValid ? order.size : "";
+    if (productType === "wallet") initialSize = "";
+    else if (productType === "shirt" && !initialSize) initialSize = "M";
+    setEditingOrder({
+      ...order,
+      productId: order.productId || "",
+      quantity: String(order.quantity),
+      size: initialSize,
+      unitPrice: String(order.unitPrice),
+      deliveryCharge: String(order.deliveryCharge),
+    });
+  };
+
+  const handleEditOrderField = (event) => {
+    const { name, value } = event.target;
+    setEditingOrder((current) => ({ ...current, [name]: value }));
+  };
+
+  const handleEditOrderProduct = (event) => {
+    const productId = event.target.value;
+    const selectedProduct = products.find((product) => product.id === productId);
+    setEditingOrder((current) => ({
+      ...current,
+      productId,
+      productName: selectedProduct?.name || current.productName,
+      productImage: selectedProduct?.image || current.productImage,
+      unitPrice: selectedProduct ? String(selectedProduct.price) : current.unitPrice,
+      size: selectedProduct?.type === "wallet"
+        ? ""
+        : selectedProduct?.type === "shirt" && !["S", "M", "L", "XL", "XXL"].includes(current.size)
+          ? "M"
+          : current.size,
+    }));
+  };
+
+  const handleSaveEditedOrder = async (event) => {
+    event.preventDefault();
+    setOrdersError("");
+    setOrdersNotice("");
+    setIsSavingEditedOrder(true);
+    try {
+      const savedOrders = await editOrder(editingOrder);
+      setEditingOrder(null);
+      setOrdersNotice(`Order #${editingOrder.id} was updated. Any Purchase event already sent to Meta keeps its original checkout details.`);
+      if (savedOrders) {
+        setOrders(savedOrders);
+      } else {
+        try {
+          setOrders(await loadOrders());
+        } catch (error) {
+          setOrdersError(`Order was updated, but the order list could not be refreshed: ${error.message}`);
+        }
+      }
+      try {
+        setProducts(await loadProducts());
+      } catch (error) {
+        setProductError(`Order was updated, but product stock could not be refreshed: ${error.message}`);
+      }
+    } catch (error) {
+      setOrdersError(`Could not update order: ${error.message}`);
+    } finally {
+      setIsSavingEditedOrder(false);
+    }
+  };
+
+  const handleDeleteOrder = async (order) => {
+    const confirmed = window.confirm(
+      `Delete order #${order.id}? Its reserved stock will be restored. Any Purchase event already sent to Meta cannot be withdrawn.`,
+    );
+    if (!confirmed) return;
+
+    setOrdersError("");
+    setOrdersNotice("");
+    try {
+      const deletedOrders = await deleteOrder(order.id);
+      setOrdersNotice(`Order #${order.id} was deleted and its stock reservation was restored.`);
+      if (deletedOrders) {
+        setOrders(deletedOrders);
+      } else {
+        try {
+          setOrders(await loadOrders());
+        } catch (error) {
+          setOrdersError(`Order was deleted, but the order list could not be refreshed: ${error.message}`);
+        }
+      }
+      try {
+        setProducts(await loadProducts());
+      } catch (error) {
+        setProductError(`Order was deleted, but product stock could not be refreshed: ${error.message}`);
+      }
+    } catch (error) {
+      setOrdersError(`Could not delete order: ${error.message}`);
+    }
+  };
+
+  const renderOrderStatus = (order, controlId) => (
+    <select
+      id={controlId}
+      value={order.status}
+      onChange={(event) => handleStatusChange(order.id, event.target.value)}
+      aria-label={`Status for order ${order.id}`}
+      className="w-full rounded-lg border px-3 py-2 text-sm sm:w-auto"
+    >
+      <option>Pending</option>
+      <option>Processing</option>
+      <option>Shipped</option>
+      <option>Delivered</option>
+      <option>Cancelled</option>
+    </select>
+  );
+
+  const renderOrderActions = (order, compact = false) => (
+    <div className={`flex gap-2 ${compact ? "w-full" : ""}`}>
+      <button
+        type="button"
+        onClick={() => handleOpenOrderEditor(order)}
+        className={`rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium hover:bg-gray-100 ${compact ? "flex-1" : ""}`}
+      >
+        Edit
+      </button>
+      <button
+        type="button"
+        onClick={() => handleDeleteOrder(order)}
+        className={`rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 ${compact ? "flex-1" : ""}`}
+      >
+        Delete
+      </button>
+    </div>
+  );
+
+  const handleReviewSubmission = async (submission, action) => {
+    setSubmissionsError("");
+    setSubmissionsNotice("");
+    setReviewingSubmissionId(submission.id);
+    try {
+      if (action === "reject") {
+        await rejectOrderSubmission(submission.id);
+        setSubmissionsNotice(`Order request from ${submission.customerName} was rejected. No official order was created.`);
+      } else {
+        const approval = await approveOrderSubmission(submission.id);
+        const eventResult = await Promise.allSettled([
+          sendMetaCapiPurchase(approval.submission_id),
+        ]);
+        const failedEvents = eventResult.filter((result) => result.status === "rejected").length;
+        const skippedEvents = eventResult.filter((result) =>
+          result.status === "fulfilled" && result.value?.skipped
+        ).length;
+        if (failedEvents || skippedEvents) setPurchaseRetryId(approval.submission_id);
+        let eventMessage = "";
+        if (failedEvents) {
+          eventMessage = ` ${failedEvents} Meta Purchase event(s) could not be sent; check Meta CAPI settings and retry after resolving the error.`;
+        } else if (skippedEvents) {
+          eventMessage = " Meta Purchase was skipped because Meta CAPI is disabled.";
+        }
+        setSubmissionsNotice(`Order request approved and added to Orders.${eventMessage}`);
+      }
+    } catch (error) {
+      setSubmissionsError(`Could not ${action} this order request: ${error.message}`);
+      setReviewingSubmissionId("");
+      return;
+    }
+
+    if (action === "approve") {
+      try {
+        setOrders(await loadOrders());
+      } catch (error) {
+        setOrdersError(`Order was approved, but the official order list could not be refreshed: ${error.message}`);
+      }
+      try {
+        setProducts(await loadProducts());
+      } catch (error) {
+        setProductError(`Order was approved, but product stock could not be refreshed: ${error.message}`);
+      }
+    }
+    try {
+      setOrderSubmissions(await loadOrderSubmissions());
+    } catch (error) {
+      setSubmissionsError(`Request was processed, but the review queue could not be refreshed: ${error.message}`);
+    } finally {
+      setReviewingSubmissionId("");
+    }
+  };
+
+  const handleRetryPurchaseEvent = async () => {
+    if (!purchaseRetryId) return;
+    setSubmissionsError("");
+    try {
+      const result = await sendMetaCapiPurchase(purchaseRetryId);
+      if (result?.skipped) {
+        setSubmissionsNotice("The order is approved, but Meta Purchase is still skipped because Meta CAPI is disabled.");
+        return;
+      }
+      setPurchaseRetryId("");
+      setSubmissionsNotice("Meta Purchase event sent for the approved order.");
+    } catch (error) {
+      setSubmissionsError(`Could not send Meta Purchase for the approved order: ${error.message}`);
     }
   };
 
@@ -217,10 +571,13 @@ const Admin = () => {
     event.preventDefault();
     const form = event.currentTarget;
     const formData = new FormData(form);
+    const productPage = productPageOptions.find((option) => option.value === formData.get("productPage"));
     const imageFile = formData.get("image");
     const backImageFile = formData.get("backImage");
+    const videoFile = formData.get("video");
     const hasNewImage = imageFile instanceof File && imageFile.size > 0;
     const hasNewBackImage = backImageFile instanceof File && backImageFile.size > 0;
+    const hasNewVideo = videoFile instanceof File && videoFile.size > 0;
 
     for (const [file, label] of [[imageFile, "front"], [backImageFile, "back"]]) {
       if (!(file instanceof File) || file.size === 0) continue;
@@ -237,26 +594,50 @@ const Admin = () => {
       setProductError("Choose both front and back product images.");
       return;
     }
+    if (!productPage) {
+      setProductError("Choose a product type and store page.");
+      return;
+    }
+    if (hasNewVideo && !videoFile.type.startsWith("video/")) {
+      setProductError("Choose a valid video file.");
+      return;
+    }
+    if (hasNewVideo && videoFile.size > 6 * 1024 * 1024) {
+      setProductError("Choose a video that is 6 MB or smaller.");
+      return;
+    }
 
     setProductError("");
     setIsSavingProduct(true);
     try {
-      const image = hasNewImage ? await uploadProductImage(imageFile) : editingProduct.image;
+      const frontImage = hasNewImage ? await convertImageToWebP(imageFile) : null;
+      const backImageFileWebp = hasNewBackImage ? await convertImageToWebP(backImageFile) : null;
+      if (frontImage?.size > 1024 * 1024 || backImageFileWebp?.size > 1024 * 1024) {
+        throw new Error("Each converted WebP image must be 1 MB or smaller.");
+      }
+
+      const image = frontImage ? await uploadProductImage(frontImage) : editingProduct.image;
       const backImage = hasNewBackImage
-        ? await uploadProductImage(backImageFile)
+        ? await uploadProductImage(backImageFileWebp)
         : editingProduct?.backImage || null;
+      const video = hasNewVideo
+        ? await uploadProductVideo(videoFile)
+        : formData.get("removeVideo") === "on"
+          ? null
+          : editingProduct?.video || null;
       const deliveryChargeInput = String(formData.get("deliveryCharge") ?? "").trim();
       const parsedDeliveryCharge = deliveryChargeInput === "" ? 60 : Number(deliveryChargeInput);
       const productData = {
         name: formData.get("name").trim(),
-        type: formData.get("type"),
-        category: formData.get("type") === "shirt" ? "T-Shirt" : "Wallet",
+        type: productPage.type,
+        category: productPage.category,
         price: Number(formData.get("price")),
         stock: Number(formData.get("stock")),
         deliveryCharge: Number.isFinite(parsedDeliveryCharge) ? Math.max(0, parsedDeliveryCharge) : 60,
         description: formData.get("description").trim(),
         image,
         backImage,
+        video,
       };
 
       if (editingProduct) await updateProduct(editingProduct.id, productData);
@@ -285,6 +666,123 @@ const Admin = () => {
     } catch (error) {
       setProductError(`Could not delete product: ${error.message}`);
     }
+  };
+
+  const handleAddCategory = async (event) => {
+    event.preventDefault();
+    const name = categoryName.trim();
+    const slug = getCategorySlug(name);
+
+    if (!name || !slug) {
+      setCategoryError("Enter a category name containing letters or numbers.");
+      return;
+    }
+    if (categories.some((category) => category.slug === slug
+      || category.name.toLocaleLowerCase() === name.toLocaleLowerCase()
+      || (category.aliases || []).some((alias) => alias.toLocaleLowerCase() === name.toLocaleLowerCase()))) {
+      setCategoryError("A category with this name already exists.");
+      return;
+    }
+
+    setCategoryError("");
+    setCategoryNotice("");
+    setIsSavingCategory(true);
+    try {
+      const navOrder = categories.reduce(
+        (highestOrder, category, index) => Math.max(highestOrder, Number(category.navOrder) || index + 1),
+        0,
+      ) + 1;
+      const savedCategories = await saveCategories([...categories, {
+        name,
+        slug,
+        showInNav: true,
+        navOrder,
+      }]);
+      setCategories(savedCategories);
+      setNavbarPages(getNavbarPages());
+      setCategoryName("");
+      setCategoryNotice(`“${name}” category page was created. Its product type is T-Shirt; you can change this below.`);
+    } catch (error) {
+      setCategoryError(`Could not create category: ${error.message}`);
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
+
+  const handleSaveCategorySettings = async () => {
+    setCategoryError("");
+    setCategoryNotice("");
+    setIsSavingCategory(true);
+    try {
+      const savedCategories = await saveCategories(categories);
+      setCategories(savedCategories);
+      setNavbarPages(getNavbarPages());
+      setCategoryNotice("Category page settings saved.");
+    } catch (error) {
+      setCategoryError(`Could not save category settings: ${error.message}`);
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
+
+  const handleRenameCategory = async (event, category) => {
+    event.preventDefault();
+    const name = String(categoryNameEdits[category.slug] ?? category.name).trim();
+
+    if (!name) {
+      setCategoryError("Enter a category page name.");
+      return;
+    }
+    if (categories.some((item) =>
+      item.slug !== category.slug
+      && (item.name.toLocaleLowerCase() === name.toLocaleLowerCase()
+        || (item.aliases || []).some((alias) => alias.toLocaleLowerCase() === name.toLocaleLowerCase())),
+    )) {
+      setCategoryError("A category with this name already exists.");
+      return;
+    }
+    if (name === category.name) return;
+
+    setCategoryError("");
+    setCategoryNotice("");
+    setIsSavingCategory(true);
+    try {
+      const aliases = [...(category.aliases || []), category.name];
+      const savedCategories = await saveCategories(categories.map((item) => (
+        item.slug === category.slug ? { ...item, name, aliases } : item
+      )));
+      setCategories(savedCategories);
+      setCategoryNameEdits((current) => ({ ...current, [category.slug]: name }));
+      setNavbarPages(getNavbarPages());
+      setCategoryNotice(`Category page renamed to “${name}”. Its existing URL and product assignments are preserved.`);
+    } catch (error) {
+      setCategoryError(`Could not rename category page: ${error.message}`);
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
+
+  const handleSaveNavbar = async () => {
+    setNavbarError("");
+    setNavbarNotice("");
+    setIsSavingNavbar(true);
+    try {
+      const savedPages = await saveNavbarPages(navbarPages);
+      setNavbarPages(savedPages);
+      setNavbarNotice("Main navbar settings saved.");
+    } catch (error) {
+      setNavbarError(`Could not save navbar settings: ${error.message}`);
+    } finally {
+      setIsSavingNavbar(false);
+    }
+  };
+
+  const updateNavbarPage = (pageId, changes) => {
+    setNavbarPages((current) => current.map((page) => (
+      page.id === pageId ? { ...page, ...changes } : page
+    )));
+    setNavbarError("");
+    setNavbarNotice("");
   };
 
   const handleSaveHeroImage = async (event) => {
@@ -456,9 +954,12 @@ const Admin = () => {
   const menuItems = [
     { name: "Dashboard", icon: "📊" },
     { name: "Orders", icon: "📦" },
+    { name: "Order Review", icon: "🔎" },
     { name: "Products", icon: "👕" },
     { name: "Customers", icon: "👥" },
     { name: "Add Product", icon: "➕" },
+    { name: "Category", icon: "🗂️" },
+    { name: "Navbar", icon: "↔️" },
     { name: "Settings", icon: "⚙️" },
     { name: "Meta Pixel+CAPI", icon: "📈" },
   ];
@@ -679,92 +1180,196 @@ const Admin = () => {
 
         {/* Orders */}
         {activeMenu === "Orders" && (
-          <div className="p-5 md:p-8">
+          <div className="p-3 sm:p-5 md:p-8">
 
-            <div className="rounded-2xl bg-white p-6 shadow-sm">
+            <div className="rounded-2xl bg-white p-3 shadow-sm sm:p-5 md:p-6">
               {ordersError && <p role="alert" className="mb-4 text-sm text-red-600">{ordersError}</p>}
-              <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row">
-                <h3 className="text-xl font-bold">
-                  All Orders
-                </h3>
+              {ordersNotice && <p role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">{ordersNotice}</p>}
+              <div className="mb-5 flex flex-col justify-between gap-4 sm:mb-6 sm:flex-row sm:items-center">
+                <div>
+                  <h3 className="text-xl font-bold">Orders by date</h3>
+                  <p className="mt-1 text-sm text-gray-500">Each date has its own table. Order dates use your local timezone.</p>
+                </div>
 
                 <input
                   type="text"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder="Search order..."
-                  className="rounded-xl border px-4 py-2 outline-none focus:border-red-500"
+                  className="w-full rounded-xl border px-4 py-2 outline-none focus:border-red-500 sm:w-auto sm:min-w-56"
                 />
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1150px] text-left">
+              {isLoadingOrders ? (
+                <p className="py-8 text-center text-gray-500">Loading customer orders...</p>
+              ) : sortedOrderGroups.length === 0 ? (
+                <p className="py-8 text-center text-gray-500">
+                  {orders.length === 0 ? "No customer orders yet." : "No matching orders."}
+                </p>
+              ) : (
+                <div className="space-y-7">
+                  {sortedOrderGroups.map(([dateKey, dateOrders]) => (
+                    <section key={dateKey} className="overflow-hidden rounded-xl border border-gray-200">
+                      <div className="flex flex-col gap-1 bg-gray-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
+                        <h4 className="font-bold text-gray-900">{formatOrderDay(dateKey)}</h4>
+                        <span className="text-sm text-gray-500">{dateOrders.length} order{dateOrders.length === 1 ? "" : "s"}</span>
+                      </div>
+                      <div className="space-y-3 p-3 md:hidden">
+                        {dateOrders.map((order) => (
+                          <article key={order.id} className="min-w-0 rounded-xl border border-gray-200 p-3.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="break-all text-sm font-bold text-gray-900">#{order.id}</p>
+                                <p className="mt-1 text-xs text-gray-500">{formatOrderTime(order.createdAt)}</p>
+                              </div>
+                              <p className="shrink-0 text-lg font-bold text-gray-900">৳{order.total}</p>
+                            </div>
 
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="p-4">Order</th>
-                      <th className="p-4">Date &amp; Time</th>
-                      <th className="p-4">Customer</th>
-                      <th className="p-4">Phone</th>
-                      <th className="p-4">Product</th>
-                      <th className="p-4">Delivery Address</th>
-                      <th className="p-4">Amount</th>
-                      <th className="p-4">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {isLoadingOrders && (
-                      <tr className="border-t">
-                        <td colSpan="8" className="p-8 text-center text-gray-500">Loading customer orders...</td>
-                      </tr>
-                    )}
-                    {filteredOrders.map((order) => (
-                      <tr
-                        key={order.id}
-                        className="border-t hover:bg-gray-50"
-                      >
-                        <td className="p-4 font-semibold">
-                          #{order.id}
-                        </td>
-                        <td className="p-4 whitespace-nowrap">{formatOrderDate(order.createdAt)}</td>
-                        <td className="p-4">{order.customerName}</td>
-                        <td className="p-4">{order.phone}</td>
-                        <td className="p-4">
-                          {order.productName} ({order.quantity})
-                          {order.size ? ` / ${order.size}` : ""}
-                        </td>
-                        <td className="p-4">{[order.address, order.district].filter(Boolean).join(", ")}</td>
-                        <td className="p-4 font-semibold">
-                          ৳{order.total}
-                        </td>
-                        <td className="p-4">
-                          <select
-                            value={order.status}
-                            onChange={(event) => handleStatusChange(order.id, event.target.value)}
-                            className="rounded-lg border px-3 py-2 text-sm"
-                          >
-                            <option>Pending</option>
-                            <option>Processing</option>
-                            <option>Shipped</option>
-                            <option>Delivered</option>
-                            <option>Cancelled</option>
-                          </select>
-                        </td>
-                      </tr>
-                    ))}
-                    {!isLoadingOrders && filteredOrders.length === 0 && (
-                      <tr className="border-t">
-                        <td colSpan="8" className="p-8 text-center text-gray-500">
-                          {orders.length === 0 ? "No customer orders yet." : "No matching orders."}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
+                            <dl className="mt-4 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+                              <div className="min-w-0">
+                                <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">Customer</dt>
+                                <dd className="mt-0.5 break-words font-medium text-gray-900">{order.customerName}</dd>
+                              </div>
+                              <div className="min-w-0">
+                                <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">Phone</dt>
+                                <dd className="mt-0.5 break-words text-gray-800">{order.phone}</dd>
+                              </div>
+                              <div className="min-w-0 sm:col-span-2">
+                                <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">Product</dt>
+                                <dd className="mt-0.5 break-words text-gray-800">
+                                  {order.productName} × {order.quantity}{order.size ? ` / ${order.size}` : ""}
+                                </dd>
+                              </div>
+                              <div className="min-w-0 sm:col-span-2">
+                                <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">Delivery address</dt>
+                                <dd className="mt-0.5 break-words text-gray-800">{order.address}</dd>
+                              </div>
+                            </dl>
 
-                </table>
-              </div>
+                            <div className="mt-4">
+                              <label className="mb-1 block text-xs font-medium uppercase tracking-wide text-gray-500" htmlFor={`mobile-order-status-${order.id}`}>
+                                Status
+                              </label>
+                              {renderOrderStatus(order, `mobile-order-status-${order.id}`)}
+                            </div>
+                            <div className="mt-3">{renderOrderActions(order, true)}</div>
+                          </article>
+                        ))}
+                      </div>
+
+                      <div className="hidden overflow-x-auto md:block">
+                        <table className="w-full min-w-[1320px] text-left">
+                          <thead className="bg-white">
+                            <tr>
+                              <th className="p-4">Order</th>
+                              <th className="p-4">Time</th>
+                              <th className="p-4">Customer</th>
+                              <th className="p-4">Phone</th>
+                              <th className="p-4">Product</th>
+                              <th className="p-4">Delivery Address</th>
+                              <th className="p-4">Amount</th>
+                              <th className="p-4">Status</th>
+                              <th className="p-4">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {dateOrders.map((order) => (
+                              <tr key={order.id} className="border-t hover:bg-gray-50">
+                                <td className="p-4 font-semibold">#{order.id}</td>
+                                <td className="whitespace-nowrap p-4">{formatOrderTime(order.createdAt)}</td>
+                                <td className="p-4">{order.customerName}</td>
+                                <td className="p-4">{order.phone}</td>
+                                <td className="p-4">{order.productName} ({order.quantity}){order.size ? ` / ${order.size}` : ""}</td>
+                                <td className="p-4">{[order.address, order.district].filter(Boolean).join(", ")}</td>
+                                <td className="p-4 font-semibold">৳{order.total}</td>
+                                <td className="p-4">{renderOrderStatus(order, `desktop-order-status-${order.id}`)}</td>
+                                <td className="p-4">{renderOrderActions(order)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              )}
             </div>
 
+          </div>
+        )}
+
+        {activeMenu === "Order Review" && (
+          <div className="p-5 md:p-8">
+            <div className="rounded-2xl bg-white p-6 shadow-sm">
+              <div className="mb-6">
+                <h3 className="text-xl font-bold">COD requests awaiting review</h3>
+                <p className="mt-1 text-sm text-gray-600">
+                  Review each customer and product before approving. Only approved requests become official orders and trigger Meta Purchase.
+                </p>
+              </div>
+              {submissionsError && <p role="alert" className="mb-4 text-sm text-red-600">{submissionsError}</p>}
+              {submissionsNotice && <p role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">{submissionsNotice}</p>}
+              {purchaseRetryId && (
+                <button
+                  type="button"
+                  onClick={handleRetryPurchaseEvent}
+                  className="mb-5 rounded-lg border border-green-700 px-4 py-2 text-sm font-semibold text-green-800 hover:bg-green-50"
+                >
+                  Retry Meta Purchase event
+                </button>
+              )}
+              {isLoadingSubmissions ? (
+                <p className="py-8 text-center text-gray-500">Loading order requests...</p>
+              ) : orderSubmissions.length === 0 ? (
+                <p className="py-8 text-center text-gray-500">No COD requests are waiting for review.</p>
+              ) : (
+                <div className="space-y-5">
+                  {orderSubmissions.map((submission) => (
+                    <article key={submission.id} className="rounded-xl border border-gray-200 p-5">
+                      <div className="flex flex-col justify-between gap-3 sm:flex-row">
+                        <div>
+                          <h4 className="font-bold text-gray-900">{submission.customerName}</h4>
+                          <p className="mt-1 text-sm text-gray-600">{submission.phone}</p>
+                          <p className="mt-1 text-sm text-gray-600">{submission.address}</p>
+                        </div>
+                        <p className="text-sm text-gray-500">{formatOrderDate(submission.createdAt)}</p>
+                      </div>
+                      <ul className="my-4 divide-y divide-gray-100 border-y border-gray-100">
+                        {submission.items.map((item, index) => (
+                          <li key={`${submission.id}-${index}`} className="flex items-center justify-between gap-4 py-3 text-sm">
+                            <span className="text-gray-700">
+                              {item.productName} × {item.quantity}{item.size ? ` / ${item.size}` : ""}
+                            </span>
+                            <span className="whitespace-nowrap font-medium">৳{item.total.toFixed(2)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
+                        <p className="font-bold">Verified total: ৳{submission.total.toFixed(2)}</p>
+                        <div className="flex gap-3">
+                          <button
+                            type="button"
+                            onClick={() => handleReviewSubmission(submission, "reject")}
+                            disabled={reviewingSubmissionId === submission.id}
+                            className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleReviewSubmission(submission, "approve")}
+                            disabled={reviewingSubmissionId === submission.id}
+                            className="rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-60"
+                          >
+                            {reviewingSubmissionId === submission.id ? "Processing..." : "Approve & Add Order"}
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -875,14 +1480,22 @@ const Admin = () => {
                 </div>
 
                 <div>
-                  <label htmlFor="product-type" className="mb-2 block font-medium">
-                    Product Type
+                  <label htmlFor="product-page" className="mb-2 block font-medium">
+                    Product Type / Store Page
                   </label>
-
-                  <select id="product-type" name="type" defaultValue={editingProduct?.type || "shirt"} className="w-full rounded-xl border px-4 py-3 outline-none focus:border-red-500">
-                    <option value="shirt">T-Shirt</option>
-                    <option value="wallet">Wallet</option>
+                  <select
+                    id="product-page"
+                    name="productPage"
+                    defaultValue={editingProduct?.category || (editingProduct?.type === "wallet" ? "Wallet" : "T-Shirt")}
+                    className="w-full rounded-xl border px-4 py-3 outline-none focus:border-red-500"
+                  >
+                    {productPageOptions.map((option) => (
+                      <option key={option.value} value={option.value}>{option.category}</option>
+                    ))}
                   </select>
+                  <p className="mt-2 text-sm text-gray-500">
+                    Each page appears once. Its product type is configured in Store Categories.
+                  </p>
                 </div>
 
                 <div className="grid gap-5 sm:grid-cols-2">
@@ -992,7 +1605,40 @@ const Admin = () => {
                     />
                   </div>
                   <p className="text-sm text-gray-500 sm:col-span-2">
-                    Each image must be 1 MB or smaller. When editing, leave an image blank to keep the current image.
+                    Images are converted to WebP automatically. Source and converted images must each be 1 MB or smaller. When editing, leave an image blank to keep the current image.
+                  </p>
+                </div>
+
+                <div>
+                  <label htmlFor="product-video" className="mb-2 block font-medium">
+                    Product Video <span className="font-normal text-gray-500">(optional)</span>
+                  </label>
+                  {editingProduct?.video && (
+                    <div className="mb-3 space-y-3">
+                      <video
+                        src={editingProduct.video}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="max-h-64 w-full rounded-lg bg-black"
+                      >
+                        Your browser does not support video playback.
+                      </video>
+                      <label className="flex items-center gap-2 text-sm text-gray-700">
+                        <input type="checkbox" name="removeVideo" className="h-4 w-4 accent-red-600" />
+                        Remove current video
+                      </label>
+                    </div>
+                  )}
+                  <input
+                    id="product-video"
+                    type="file"
+                    name="video"
+                    accept="video/*"
+                    className="w-full rounded-xl border p-3"
+                  />
+                  <p className="mt-2 text-sm text-gray-500">
+                    Upload a video up to 6 MB. Videos keep their original format so they remain playable. Leave it empty to show no video{editingProduct?.video ? " or keep the current video" : ""}.
                   </p>
                 </div>
 
@@ -1023,6 +1669,180 @@ const Admin = () => {
 
             </div>
 
+          </div>
+        )}
+
+        {activeMenu === "Category" && (
+          <div className="p-5 md:p-8">
+            <div className="mx-auto max-w-3xl rounded-2xl bg-white p-6 shadow-sm md:p-8">
+              <h3 className="text-2xl font-bold">Store Categories</h3>
+              <p className="mt-2 text-sm text-gray-500">
+                Create category pages here and assign products to them in the product form. Use the Navbar section to choose which pages appear in the main navigation and arrange their order.
+              </p>
+
+              <form onSubmit={handleAddCategory} className="mt-6 flex flex-col gap-3 sm:flex-row">
+                <label htmlFor="new-category-name" className="sr-only">Category name</label>
+                <input
+                  id="new-category-name"
+                  type="text"
+                  value={categoryName}
+                  onChange={(event) => setCategoryName(event.target.value)}
+                  placeholder="Enter category name"
+                  required
+                  className="min-w-0 flex-1 rounded-xl border px-4 py-3 outline-none focus:border-red-500"
+                />
+                <button
+                  type="submit"
+                  disabled={isSavingCategory || isLoadingCategories}
+                  className="rounded-xl bg-black px-6 py-3 font-semibold text-white transition hover:bg-red-600 disabled:opacity-60"
+                >
+                  {isLoadingCategories ? "Loading categories..." : isSavingCategory ? "Saving..." : "Create Category"}
+                </button>
+              </form>
+
+              {categoryError && <p role="alert" className="mt-4 text-sm text-red-600">{categoryError}</p>}
+              {categoryNotice && <p role="status" className="mt-4 text-sm text-green-700">{categoryNotice}</p>}
+
+              <div className="mt-8">
+                {isLoadingCategories ? (
+                  <p className="mt-3 text-sm text-gray-500">Loading categories...</p>
+                ) : categories.length ? (
+                  <>
+                    <ul className="divide-y divide-gray-100 rounded-xl border border-gray-200">
+                      {categories.map((category) => (
+                      <li key={category.slug} className="space-y-3 px-4 py-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <form
+                            onSubmit={(event) => handleRenameCategory(event, category)}
+                            className="flex min-w-0 flex-1 items-center gap-2"
+                          >
+                            <label htmlFor={`category-name-${category.slug}`} className="sr-only">
+                              Rename {category.name}
+                            </label>
+                            <input
+                              id={`category-name-${category.slug}`}
+                              type="text"
+                              value={categoryNameEdits[category.slug] ?? category.name}
+                              onChange={(event) => setCategoryNameEdits((current) => ({
+                                ...current,
+                                [category.slug]: event.target.value,
+                              }))}
+                              required
+                              className="min-w-0 flex-1 rounded-lg border px-3 py-2 font-medium text-gray-800 outline-none focus:border-red-500"
+                            />
+                            <button
+                              type="submit"
+                              disabled={isSavingCategory || (categoryNameEdits[category.slug] ?? category.name).trim() === category.name}
+                              className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 transition hover:border-red-600 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {isSavingCategory ? "Saving..." : "Rename"}
+                            </button>
+                          </form>
+                          <a
+                            href={`/category/${category.slug}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-sm font-medium text-red-600 hover:underline"
+                          >
+                            View page
+                          </a>
+                        </div>
+                        <div>
+                          <label htmlFor={`category-product-type-${category.slug}`} className="mb-1 block text-sm font-medium text-gray-700">
+                            Product type for this page
+                          </label>
+                          <select
+                            id={`category-product-type-${category.slug}`}
+                            value={category.productType || getCategoryProductType(category.name)}
+                            onChange={(event) => setCategories((current) => current.map((item) => (
+                              item.slug === category.slug ? { ...item, productType: event.target.value } : item
+                            )))}
+                            className="w-full rounded-lg border px-3 py-2 outline-none focus:border-red-500 sm:max-w-xs"
+                          >
+                            <option value="shirt">T-Shirt</option>
+                            <option value="wallet">Wallet</option>
+                          </select>
+                        </div>
+                      </li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={handleSaveCategorySettings}
+                      disabled={isSavingCategory}
+                      className="mt-4 rounded-xl bg-black px-5 py-3 font-semibold text-white transition hover:bg-red-600 disabled:opacity-60"
+                    >
+                      {isSavingCategory ? "Saving..." : "Save Category Settings"}
+                    </button>
+                  </>
+                ) : (
+                  <p className="mt-3 text-sm text-gray-500">No category pages yet.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeMenu === "Navbar" && (
+          <div className="p-5 md:p-8">
+            <div className="mx-auto max-w-4xl rounded-2xl bg-white p-6 shadow-sm md:p-8">
+              <h3 className="text-2xl font-bold">Main Navbar Pages</h3>
+              <p className="mt-2 text-sm text-gray-500">
+                Choose which pages to show and enter a unique positive order number for each visible page. Lower numbers appear earlier in the navbar.
+              </p>
+
+              {isLoadingNavbar ? (
+                <p className="mt-6 text-sm text-gray-500">Loading navbar pages...</p>
+              ) : (
+                <>
+                  <ul className="mt-6 divide-y divide-gray-100 rounded-xl border border-gray-200">
+                    {navbarPages.map((page) => (
+                      <li key={page.id} className="grid gap-3 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
+                        <div>
+                          <p className="font-medium text-gray-800">{page.label}</p>
+                          <p className="text-sm text-gray-500">{page.path}</p>
+                        </div>
+                        <label className="flex items-center gap-2 text-sm text-gray-700">
+                          <input
+                            type="checkbox"
+                            checked={page.visible}
+                            onChange={(event) => updateNavbarPage(page.id, { visible: event.target.checked })}
+                            className="h-4 w-4 accent-red-600"
+                          />
+                          Show in navbar
+                        </label>
+                        <label className="flex items-center gap-2 text-sm text-gray-700">
+                          Order
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={page.order}
+                            onChange={(event) => updateNavbarPage(page.id, {
+                              order: Number(event.target.value),
+                            })}
+                            aria-label={`${page.label} navbar order`}
+                            className="w-20 rounded-lg border px-2 py-1.5 outline-none focus:border-red-500"
+                          />
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {navbarError && <p role="alert" className="mt-4 text-sm text-red-600">{navbarError}</p>}
+                  {navbarNotice && <p role="status" className="mt-4 text-sm text-green-700">{navbarNotice}</p>}
+
+                  <button
+                    type="button"
+                    onClick={handleSaveNavbar}
+                    disabled={isSavingNavbar || !hasLoadedNavbar}
+                    className="mt-5 rounded-xl bg-black px-6 py-3 font-semibold text-white transition hover:bg-red-600 disabled:opacity-60"
+                  >
+                    {isSavingNavbar ? "Saving..." : !hasLoadedNavbar ? "Settings unavailable" : "Save Navbar"}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         )}
 
@@ -1205,8 +2025,8 @@ const Admin = () => {
                 <div>
                   <h3 className="text-2xl font-bold">Meta Pixel + Conversions API</h3>
                   <p className="mt-2 max-w-2xl text-sm text-gray-500">
-                    Configure tracking once. Page views are sent by the browser Pixel, and completed orders are sent
-                    through the Conversions API with matching event IDs for deduplication.
+                    Page views use the browser Pixel. COD Purchase events are sent through the Conversions API only
+                    after an admin approves the order request.
                   </p>
                 </div>
                 <span className={`rounded-full px-3 py-1 text-sm font-semibold ${
@@ -1312,14 +2132,14 @@ const Admin = () => {
                     <span>
                       <span className="block font-semibold text-gray-900">Enable Meta tracking</span>
                       <span className="mt-1 block text-sm text-gray-500">
-                        Send PageView events from the Pixel and Purchase events from both the Pixel and CAPI.
+                        Send PageView events from the Pixel and Purchase events from CAPI after admin approval.
                       </span>
                     </span>
                   </label>
 
                   <p className="text-sm italic leading-6 text-gray-500">
-                    Purchase events are sent only after an order has been saved. The browser and server use the same
-                    event ID so Meta can deduplicate them.
+                    Purchase events are never sent when a customer submits the form. Only an approved order can trigger
+                    the server-side event.
                   </p>
 
                   {metaPixelError && <p role="alert" className="text-sm text-red-600">{metaPixelError}</p>}
@@ -1335,6 +2155,183 @@ const Admin = () => {
                 </form>
               )}
             </div>
+          </div>
+        )}
+
+        {editingOrder && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-order-title"
+          >
+            <form
+              onSubmit={handleSaveEditedOrder}
+              className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
+            >
+              <div className="mb-5 flex items-start justify-between gap-4">
+                <div>
+                  <h2 id="edit-order-title" className="text-xl font-bold">Edit order #{editingOrder.id}</h2>
+                  <p className="mt-1 text-sm text-gray-500">Order date: {formatOrderDate(editingOrder.createdAt)}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingOrder(null)}
+                  aria-label="Close edit order dialog"
+                  className="rounded-lg px-3 py-1 text-2xl leading-none text-gray-500 hover:bg-gray-100"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block text-sm font-medium text-gray-700">
+                  Customer name
+                  <input
+                    name="customerName"
+                    value={editingOrder.customerName}
+                    onChange={handleEditOrderField}
+                    maxLength="100"
+                    required
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-gray-700">
+                  Phone
+                  <input
+                    name="phone"
+                    type="tel"
+                    value={editingOrder.phone}
+                    onChange={handleEditOrderField}
+                    maxLength="40"
+                    required
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-gray-700 sm:col-span-2">
+                  Delivery address
+                  <textarea
+                    name="address"
+                    value={editingOrder.address}
+                    onChange={handleEditOrderField}
+                    maxLength="500"
+                    rows="3"
+                    required
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-gray-700 sm:col-span-2">
+                  Product
+                  <select
+                    name="productId"
+                    value={editingOrder.productId}
+                    onChange={handleEditOrderProduct}
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  >
+                    {!editingOrder.productId && <option value="">Unlinked historical product</option>}
+                    {editingOrder.productId
+                      && !products.some((product) => product.id === editingOrder.productId)
+                      && <option value={editingOrder.productId}>{editingOrder.productName} (current)</option>}
+                    {products.map((product) => (
+                      <option key={product.id} value={product.id}>{product.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium text-gray-700">
+                  Quantity
+                  <input
+                    name="quantity"
+                    type="number"
+                    min="1"
+                    max="1000"
+                    step="1"
+                    value={editingOrder.quantity}
+                    onChange={handleEditOrderField}
+                    required
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-gray-700">
+                  Size
+                  <select
+                    name="size"
+                    value={editingOrder.size}
+                    onChange={handleEditOrderField}
+                    disabled={products.find((product) => product.id === editingOrder.productId)?.type === "wallet"}
+                    className="mt-1 w-full rounded-lg border px-3 py-2 disabled:bg-gray-100"
+                  >
+                    <option value="">No size</option>
+                    {["S", "M", "L", "XL", "XXL"].map((size) => <option key={size}>{size}</option>)}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium text-gray-700">
+                  Unit price (৳)
+                  <input
+                    name="unitPrice"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={editingOrder.unitPrice}
+                    onChange={handleEditOrderField}
+                    required
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-gray-700">
+                  Delivery charge (৳)
+                  <input
+                    name="deliveryCharge"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editingOrder.deliveryCharge}
+                    onChange={handleEditOrderField}
+                    required
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-gray-700 sm:col-span-2">
+                  Status
+                  <select
+                    name="status"
+                    value={editingOrder.status}
+                    onChange={handleEditOrderField}
+                    className="mt-1 w-full rounded-lg border px-3 py-2"
+                  >
+                    <option>Pending</option>
+                    <option>Processing</option>
+                    <option>Shipped</option>
+                    <option>Delivered</option>
+                    <option>Cancelled</option>
+                  </select>
+                </label>
+              </div>
+
+              <p className="mt-4 rounded-lg bg-gray-50 p-3 text-sm text-gray-600">
+                New total: ৳{(
+                  (Number(editingOrder.unitPrice) || 0) * (Number(editingOrder.quantity) || 0)
+                  + (Number(editingOrder.deliveryCharge) || 0)
+                ).toFixed(2)}. Changing a product or quantity adjusts available stock. An already-sent Meta Purchase event is not changed.
+              </p>
+              {ordersError && <p role="alert" className="mt-3 text-sm text-red-600">{ordersError}</p>}
+
+              <div className="mt-6 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setEditingOrder(null)}
+                  className="rounded-lg border border-gray-300 px-4 py-2 font-semibold text-gray-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEditedOrder}
+                  className="rounded-lg bg-black px-5 py-2 font-semibold text-white hover:bg-red-600 disabled:opacity-60"
+                >
+                  {isSavingEditedOrder ? "Saving..." : "Save changes"}
+                </button>
+              </div>
+            </form>
           </div>
         )}
 

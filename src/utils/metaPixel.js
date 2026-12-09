@@ -64,31 +64,27 @@ const readMetaCookie = (name) => {
   return cookie ? decodeURIComponent(cookie.slice(name.length + 1)) : "";
 };
 
-export const trackMetaPurchase = async (orderId, value) => {
-  if (activePixelId && typeof window !== "undefined" && window.fbq) {
-    window.fbq(
-      "track",
-      "Purchase",
-      { value: Number(value), currency: "BDT" },
-      { eventID: orderId },
-    );
-  }
+export const getMetaAttribution = () => ({
+  fbp: readMetaCookie("_fbp"),
+  fbc: readMetaCookie("_fbc"),
+  userAgent: typeof navigator === "undefined" ? "" : navigator.userAgent,
+  eventSourceUrl: typeof window === "undefined"
+    ? ""
+    : `${window.location.origin}/cod-from`,
+});
 
-  if (!supabase) return Promise.resolve();
+export const sendMetaCapiPurchase = async (submissionId) => {
+  if (!supabase) throw new Error("Supabase is not configured.");
 
   const { data, error } = await supabase.functions.invoke("meta-capi", {
     body: {
-      orderId,
-      eventId: orderId,
-      fbp: readMetaCookie("_fbp"),
-      fbc: readMetaCookie("_fbc"),
-      eventSourceUrl: typeof window === "undefined"
-        ? undefined
-        : `${window.location.origin}${window.location.pathname}`,
+      submissionId,
+      eventId: submissionId,
     },
   });
   if (error) throw error;
   if (data?.error) throw new Error(data.error);
+  return data;
 };
 
 export const notifyMetaPixelSettingsChanged = () => {

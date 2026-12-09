@@ -176,6 +176,7 @@ const fromDatabaseProduct = (row) => ({
   discount: row.discount,
   image: row.image,
   backImage: row.back_image,
+  video: row.video || null,
   stock: row.stock,
   deliveryCharge: row.delivery_charge === null || row.delivery_charge === undefined ? 60 : Number(row.delivery_charge),
 });
@@ -190,6 +191,7 @@ const toDatabaseProduct = (product) => ({
   discount: product.discount ?? null,
   image: product.image,
   back_image: product.backImage ?? null,
+  video: product.video ?? null,
   stock: product.stock,
   delivery_charge: Number.isFinite(Number(product.deliveryCharge)) ? Number(product.deliveryCharge) : 60,
 });
@@ -209,11 +211,11 @@ export const loadProducts = async () => {
   return products;
 };
 
-export const uploadProductImage = async (file) => {
+const uploadProductFile = async (file, folder) => {
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "img";
-  const path = `products/${Date.now()}-${Math.random().toString(36).slice(2)}.${extension}`;
+  const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2)}.${extension}`;
   const { error } = await supabase.storage
     .from("product-images")
     .upload(path, file, { contentType: file.type, upsert: false });
@@ -221,6 +223,10 @@ export const uploadProductImage = async (file) => {
   if (error) throw error;
   return supabase.storage.from("product-images").getPublicUrl(path).data.publicUrl;
 };
+
+export const uploadProductImage = (file) => uploadProductFile(file, "products");
+
+export const uploadProductVideo = (file) => uploadProductFile(file, "product-videos");
 
 export const addProduct = async (product) => {
   if (supabase) {

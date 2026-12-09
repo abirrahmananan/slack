@@ -12,6 +12,7 @@ export const getOrders = () => {
 
 const mapOrder = (order) => ({
   id: order.id,
+  productId: order.product_id,
   customerName: order.customer_name,
   phone: order.phone,
   address: order.address,
@@ -26,6 +27,25 @@ const mapOrder = (order) => ({
   createdAt: order.created_at,
 });
 
+const mapOrderSubmission = (submission) => ({
+  id: submission.id,
+  customerName: submission.customer_name,
+  phone: submission.phone,
+  address: submission.address,
+  items: submission.items.map((item) => ({
+    productName: item.product_name,
+    productImage: item.product_image,
+    quantity: item.quantity,
+    size: item.size,
+    unitPrice: Number(item.unit_price),
+    deliveryCharge: Number(item.delivery_charge),
+    total: Number(item.total),
+  })),
+  total: Number(submission.total),
+  status: submission.status,
+  createdAt: submission.created_at,
+});
+
 export const loadOrders = async () => {
   if (!supabase) return getOrders();
 
@@ -38,40 +58,68 @@ export const loadOrders = async () => {
   return data.map(mapOrder);
 };
 
-export const saveOrders = async (orderItems) => {
-  const createdAt = new Date().toISOString();
-  const savedOrders = orderItems.map((order) => ({
-    ...order,
-    id: `ORD-${crypto.randomUUID()}`,
-    status: "Pending",
-    createdAt,
-  }));
+export const loadOrderSubmissions = async () => {
+  if (!supabase) return [];
 
-  if (supabase) {
-    const { error } = await supabase.from("orders").insert(savedOrders.map((order) => ({
-      id: order.id,
-      customer_name: order.customerName,
-      phone: order.phone,
-      address: order.address,
-      product_name: order.productName,
-      product_image: order.productImage,
-      quantity: order.quantity,
-      size: order.size,
-      unit_price: order.unitPrice,
-      delivery_charge: order.deliveryCharge,
-      total: order.total,
-    })));
+  const { data, error } = await supabase
+    .from("order_submissions")
+    .select("*")
+    .eq("status", "pending_review")
+    .order("created_at", { ascending: true });
 
-    if (error) throw error;
-  } else {
-    const orders = getOrders();
-    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify([...savedOrders, ...orders]));
-  }
-
-  return savedOrders;
+  if (error) throw error;
+  return data.map(mapOrderSubmission);
 };
 
-export const saveOrder = async (order) => (await saveOrders([order]))[0];
+export const submitOrderForReview = async ({
+  customerName,
+  phone,
+  address,
+  items,
+  turnstileToken,
+  honeypot,
+  idempotencyKey,
+  attribution,
+}) => {
+  if (!supabase) throw new Error("Secure order submission is unavailable because Supabase is not configured.");
+
+  const { data, error } = await supabase.functions.invoke("place-order", {
+    body: {
+      customerName,
+      phone,
+      address,
+      items,
+      turnstileToken,
+      honeypot,
+      idempotencyKey,
+      attribution,
+    },
+  });
+
+  if (error) throw error;
+  if (data?.error) throw new Error(data.error);
+  return data;
+};
+
+export const approveOrderSubmission = async (submissionId) => {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const { data, error } = await supabase.rpc("approve_order_submission", {
+    p_submission_id: submissionId,
+  });
+  if (error) throw error;
+  if (!data?.[0]?.submission_id || !data?.[0]?.order_ids?.length) {
+    throw new Error("Approval did not create an order.");
+  }
+  return data[0];
+};
+
+export const rejectOrderSubmission = async (submissionId) => {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const { error } = await supabase.rpc("reject_order_submission", {
+    p_submission_id: submissionId,
+  });
+  if (error) throw error;
+};
 
 export const updateOrderStatus = async (orderId, status) => {
   if (supabase) {
@@ -84,7 +132,7 @@ export const updateOrderStatus = async (orderId, status) => {
 
     if (error) throw error;
     if (!data) throw new Error("Order not found or not allowed to update it.");
-    return loadOrders();
+    return null;
   }
 
   const orders = getOrders().map((order) =>
@@ -93,4 +141,73 @@ export const updateOrderStatus = async (orderId, status) => {
 
   localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
   return orders;
+};
+
+export const editOrder = async ({
+  id,
+  customerName,
+  phone,
+  address,
+  productId,
+  quantity,
+  size,
+  unitPrice,
+  deliveryCharge,
+  status,
+}) => {
+  if (!supabase) {
+    const orders = getOrders().map((order) => {
+      if (order.id !== id) return order;
+      const total = Number(unitPrice) * Number(quantity) + Number(deliveryCharge);
+      return {
+        ...order,
+        customerName: customerName.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        productId,
+        quantity: Number(quantity),
+        size: size || null,
+        unitPrice: Number(unitPrice),
+        deliveryCharge: Number(deliveryCharge),
+        total,
+        status,
+      };
+    });
+    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+    return orders;
+  }
+
+  const { error } = await supabase.rpc("edit_order", {
+    p_order_id: id,
+    p_customer_name: customerName,
+    p_phone: phone,
+    p_address: address,
+    p_product_id: productId || null,
+    p_quantity: Number(quantity),
+    p_size: size || null,
+    p_unit_price: Number(unitPrice),
+    p_delivery_charge: Number(deliveryCharge),
+    p_status: status,
+  });
+  if (error) throw error;
+  return null;
+};
+
+export const deleteOrder = async (orderId) => {
+  if (!supabase) {
+    const orders = getOrders().filter((order) => order.id !== orderId);
+    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+    return orders;
+  }
+
+  const { data, error } = await supabase
+    .from("orders")
+    .delete()
+    .eq("id", orderId)
+    .select("id")
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) throw new Error("Order was not found or you are not allowed to delete it.");
+  return null;
 };

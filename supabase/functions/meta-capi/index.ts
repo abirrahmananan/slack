@@ -47,11 +47,8 @@ Deno.serve(async (request) => {
   }
 
   let body: {
-    orderId?: unknown;
+    submissionId?: unknown;
     eventId?: unknown;
-    fbp?: unknown;
-    fbc?: unknown;
-    eventSourceUrl?: unknown;
   };
   try {
     body = await request.json();
@@ -60,23 +57,50 @@ Deno.serve(async (request) => {
   }
 
   if (
-    typeof body.orderId !== "string"
-    || body.orderId.length < 1
-    || body.orderId.length > 128
-    || body.eventId !== body.orderId
+    typeof body.submissionId !== "string"
+    || body.submissionId.length < 1
+    || body.submissionId.length > 128
+    || body.eventId !== body.submissionId
   ) {
-    return jsonResponse({ error: "A valid order ID and matching event ID are required." }, 400);
+    return jsonResponse({ error: "A valid approved submission ID and matching event ID are required." }, 400);
   }
 
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
-  const [{ data: order, error: orderError }, { data: settings, error: settingsError }] = await Promise.all([
+  const authorization = request.headers.get("authorization");
+  const accessToken = authorization?.replace(/^Bearer\s+/i, "");
+  if (!accessToken) return jsonResponse({ error: "Admin authentication is required." }, 401);
+
+  const { data: authenticatedUser, error: authError } = await adminClient.auth.getUser(accessToken);
+  if (authError || !authenticatedUser.user) {
+    return jsonResponse({ error: "Admin authentication is invalid." }, 401);
+  }
+  const { data: adminRecord, error: adminError } = await adminClient
+    .from("store_admins")
+    .select("user_id")
+    .eq("user_id", authenticatedUser.user.id)
+    .maybeSingle();
+  if (adminError) {
+    console.error("Could not verify Meta CAPI administrator access.", adminError);
+    return jsonResponse({ error: "Could not verify admin access." }, 500);
+  }
+  if (!adminRecord) return jsonResponse({ error: "Store admin access is required." }, 403);
+
+  const [
+    { data: submission, error: submissionError },
+    { count: officialOrderCount, error: ordersError },
+    { data: settings, error: settingsError },
+  ] = await Promise.all([
+    adminClient
+      .from("order_submissions")
+      .select("id,customer_name,phone,items,total,status,fbp,fbc,client_user_agent,event_source_url")
+      .eq("id", body.submissionId)
+      .maybeSingle(),
     adminClient
       .from("orders")
-      .select("id,customer_name,phone,product_name,quantity,total")
-      .eq("id", body.orderId)
-      .maybeSingle(),
+      .select("id", { count: "exact", head: true })
+      .eq("source_submission_id", body.submissionId),
     adminClient
       .from("meta_pixel_settings")
       .select("enabled,pixel_id,capi_token,test_event_code")
@@ -84,28 +108,28 @@ Deno.serve(async (request) => {
       .maybeSingle(),
   ]);
 
-  if (orderError || settingsError) {
-    console.error("Could not load the order or Meta CAPI settings.", orderError || settingsError);
-    return jsonResponse({ error: "Could not load the order tracking settings." }, 500);
+  if (submissionError || ordersError || settingsError) {
+    console.error("Could not load the approved order or Meta CAPI settings.", submissionError || ordersError || settingsError);
+    return jsonResponse({ error: "Could not load the approved order tracking settings." }, 500);
   }
-  if (!order) return jsonResponse({ error: "Order not found." }, 404);
+  if (!submission || submission.status !== "approved" || !officialOrderCount) {
+    return jsonResponse({ error: "Only an approved order request can trigger Purchase." }, 403);
+  }
   if (!settings?.enabled) return jsonResponse({ skipped: true });
   if (!settings.pixel_id || !/^\d+$/.test(settings.pixel_id) || !settings.capi_token) {
     console.error("Meta CAPI is enabled but its Pixel ID or API token is invalid.");
     return jsonResponse({ error: "Meta CAPI is enabled but not fully configured." }, 500);
   }
 
-  const normalizedPhone = order.phone.replace(/\D/g, "");
+  const normalizedPhone = submission.phone.replace(/\D/g, "");
   const phone = normalizedPhone.startsWith("0") && normalizedPhone.length === 11
     ? `880${normalizedPhone.slice(1)}`
     : normalizedPhone;
-  const nameParts = order.customer_name.trim().toLowerCase().split(/\s+/);
+  const nameParts = submission.customer_name.trim().toLowerCase().split(/\s+/);
   const firstName = nameParts.shift() || "";
   const lastName = nameParts.join(" ");
-  const userAgent = request.headers.get("user-agent") || undefined;
-  const eventSourceInput = typeof body.eventSourceUrl === "string"
-    ? body.eventSourceUrl
-    : request.headers.get("origin");
+  const userAgent = submission.client_user_agent || undefined;
+  const eventSourceInput = submission.event_source_url;
   let eventSourceUrl: string | undefined;
   if (eventSourceInput) {
     try {
@@ -127,8 +151,8 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "The browser user agent is required for a website Purchase event." }, 400);
   }
   userData.client_user_agent = userAgent;
-  const fbp = cleanCookieValue(body.fbp);
-  const fbc = cleanCookieValue(body.fbc);
+  const fbp = cleanCookieValue(submission.fbp);
+  const fbc = cleanCookieValue(submission.fbc);
   if (fbp) userData.fbp = fbp;
   if (fbc) userData.fbc = fbc;
 
@@ -136,17 +160,21 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "The website URL is required for a Purchase event." }, 400);
   }
 
+  const items = Array.isArray(submission.items) ? submission.items : [];
+  const itemCount = items.reduce((count, item) =>
+    count + (Number.isInteger(item.quantity) ? Number(item.quantity) : 0), 0
+  );
   const event: Record<string, unknown> = {
     event_name: "Purchase",
     event_time: Math.floor(Date.now() / 1000),
-    event_id: body.eventId,
+    event_id: body.submissionId,
     action_source: "website",
     user_data: userData,
     custom_data: {
       currency: "BDT",
-      value: Number(order.total),
-      content_name: order.product_name,
-      num_items: order.quantity,
+      value: Number(submission.total),
+      content_name: items.map((item) => item.product_name).filter(Boolean).join(", "),
+      num_items: itemCount,
     },
     event_source_url: eventSourceUrl,
   };

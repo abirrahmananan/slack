@@ -17,6 +17,9 @@ alter table public.products
   add column if not exists back_image text;
 
 alter table public.products
+  add column if not exists video text;
+
+alter table public.products
   add column if not exists delivery_charge numeric(10, 2) not null default 60 check (delivery_charge >= 0);
 
 create table if not exists public.store_admins (
@@ -40,6 +43,7 @@ create table if not exists public.meta_pixel_settings (
 
 create table if not exists public.orders (
   id text primary key,
+  product_id uuid references public.products(id) on delete set null,
   customer_name text not null check (length(trim(customer_name)) > 0),
   phone text not null check (length(trim(phone)) > 0),
   address text not null check (length(trim(address)) > 0),
@@ -55,11 +59,45 @@ create table if not exists public.orders (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.order_submissions (
+  id uuid primary key default gen_random_uuid(),
+  idempotency_key uuid not null unique,
+  customer_name text not null check (length(trim(customer_name)) > 0),
+  phone text not null check (length(trim(phone)) > 0),
+  address text not null check (length(trim(address)) > 0),
+  items jsonb not null check (jsonb_typeof(items) = 'array' and jsonb_array_length(items) > 0),
+  total numeric(10, 2) not null check (total > 0),
+  status text not null default 'pending_review'
+    check (status in ('pending_review', 'approved', 'rejected')),
+  fbp text,
+  fbc text,
+  client_user_agent text,
+  event_source_url text,
+  reviewed_by uuid references auth.users(id),
+  reviewed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+alter table public.orders
+  add column if not exists source_submission_id uuid references public.order_submissions(id);
+alter table public.orders
+  add column if not exists product_id uuid references public.products(id) on delete set null;
+
+create index if not exists order_submissions_status_created_at_idx
+  on public.order_submissions(status, created_at);
+create index if not exists order_submissions_phone_created_at_idx
+  on public.order_submissions(phone, created_at);
+create index if not exists orders_source_submission_id_idx
+  on public.orders(source_submission_id);
+create index if not exists orders_created_at_idx
+  on public.orders(created_at desc);
+
 alter table public.products enable row level security;
 alter table public.store_admins enable row level security;
 alter table public.site_settings enable row level security;
 alter table public.meta_pixel_settings enable row level security;
 alter table public.orders enable row level security;
+alter table public.order_submissions enable row level security;
 grant select on public.products to anon, authenticated;
 grant insert, update, delete on public.products to authenticated;
 grant select on public.store_admins to authenticated;
@@ -73,9 +111,18 @@ revoke all on public.orders from anon, authenticated;
 grant insert (
   id, customer_name, phone, address, product_name, product_image,
   quantity, size, unit_price, delivery_charge, total
-) on public.orders to anon, authenticated;
+) on public.orders to authenticated;
+grant insert (source_submission_id) on public.orders to authenticated;
+grant insert (product_id) on public.orders to authenticated;
 grant select on public.orders to authenticated;
-grant update (status) on public.orders to authenticated;
+grant update (
+  customer_name, phone, address, product_id, product_name, product_image,
+  quantity, size, unit_price, delivery_charge, total, status
+) on public.orders to authenticated;
+grant delete on public.orders to authenticated;
+revoke all on public.order_submissions from anon, authenticated;
+grant select on public.order_submissions to authenticated;
+grant update (status, reviewed_by, reviewed_at) on public.order_submissions to authenticated;
 
 drop policy if exists "Products are publicly readable" on public.products;
 create policy "Products are publicly readable"
@@ -151,10 +198,12 @@ create policy "Store admins can update Meta Pixel settings"
   with check (exists (select 1 from public.store_admins where user_id = auth.uid()));
 
 drop policy if exists "Customers can place orders" on public.orders;
-create policy "Customers can place orders"
+
+drop policy if exists "Store admins can insert approved orders" on public.orders;
+create policy "Store admins can insert approved orders"
   on public.orders for insert
-  to anon, authenticated
-  with check (status = 'Pending');
+  to authenticated
+  with check (exists (select 1 from public.store_admins where user_id = auth.uid()));
 
 drop policy if exists "Store admins can read orders" on public.orders;
 create policy "Store admins can read orders"
@@ -163,11 +212,325 @@ create policy "Store admins can read orders"
   using (exists (select 1 from public.store_admins where user_id = auth.uid()));
 
 drop policy if exists "Store admins can update order status" on public.orders;
-create policy "Store admins can update order status"
+drop policy if exists "Store admins can edit orders" on public.orders;
+create policy "Store admins can edit orders"
   on public.orders for update
   to authenticated
   using (exists (select 1 from public.store_admins where user_id = auth.uid()))
   with check (exists (select 1 from public.store_admins where user_id = auth.uid()));
+
+drop policy if exists "Store admins can delete orders" on public.orders;
+create policy "Store admins can delete orders"
+  on public.orders for delete
+  to authenticated
+  using (exists (select 1 from public.store_admins where user_id = auth.uid()));
+
+create or replace function public.sync_order_product_stock()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  old_reserved boolean;
+  new_reserved boolean;
+  stock_delta integer;
+  locked_product uuid;
+begin
+  if tg_op = 'DELETE' then
+    if old.status <> 'Cancelled' and old.product_id is not null then
+      update public.products
+        set stock = stock + old.quantity
+        where id = old.product_id;
+    end if;
+    return old;
+  end if;
+
+  old_reserved := old.status <> 'Cancelled' and old.product_id is not null;
+  new_reserved := new.status <> 'Cancelled' and new.product_id is not null;
+
+  if old.product_id is not distinct from new.product_id then
+    if old.product_id is not null then
+      stock_delta := (case when old_reserved then old.quantity else 0 end)
+        - (case when new_reserved then new.quantity else 0 end);
+      if stock_delta <> 0 then
+        update public.products
+          set stock = stock + stock_delta
+          where id = old.product_id
+            and (stock_delta > 0 or stock >= -stock_delta);
+        if not found then
+          raise exception 'There is not enough stock for the updated order.';
+        end if;
+      end if;
+    end if;
+  else
+    for locked_product in
+      select product.id
+        from public.products as product
+        where product.id in (old.product_id, new.product_id)
+        order by product.id
+        for update
+    loop
+      null;
+    end loop;
+
+    if old_reserved then
+      update public.products
+        set stock = stock + old.quantity
+        where id = old.product_id;
+    end if;
+
+    if new_reserved then
+      update public.products
+        set stock = stock - new.quantity
+        where id = new.product_id and stock >= new.quantity;
+      if not found then
+        raise exception 'There is not enough stock for the updated order.';
+      end if;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists sync_order_product_stock on public.orders;
+create trigger sync_order_product_stock
+  before update of product_id, quantity, status on public.orders
+  for each row
+  execute function public.sync_order_product_stock();
+
+drop trigger if exists restore_order_stock_before_delete on public.orders;
+create trigger restore_order_stock_before_delete
+  before delete on public.orders
+  for each row
+  execute function public.sync_order_product_stock();
+
+create or replace function public.edit_order(
+  p_order_id text,
+  p_customer_name text,
+  p_phone text,
+  p_address text,
+  p_product_id uuid,
+  p_quantity integer,
+  p_size text,
+  p_unit_price numeric,
+  p_delivery_charge numeric,
+  p_status text
+)
+returns void
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  current_order public.orders%rowtype;
+  selected_product public.products%rowtype;
+  normalized_size text := nullif(trim(p_size), '');
+  next_product_name text;
+  next_product_image text;
+begin
+  if not exists (select 1 from public.store_admins where user_id = auth.uid()) then
+    raise exception 'Store admin access is required.';
+  end if;
+
+  if p_customer_name is null or length(trim(p_customer_name)) < 2 or length(p_customer_name) > 100
+    or p_phone is null or length(trim(p_phone)) < 5 or length(p_phone) > 40
+    or p_address is null or length(trim(p_address)) < 5 or length(p_address) > 500 then
+    raise exception 'Enter a valid customer name, phone number, and address.';
+  end if;
+  if p_quantity is null or p_quantity < 1 or p_quantity > 1000
+    or p_unit_price is null or p_unit_price <= 0 or p_unit_price > 99999999
+    or p_delivery_charge is null or p_delivery_charge < 0 or p_delivery_charge > 99999999
+    or round(p_unit_price * p_quantity + p_delivery_charge, 2) > 99999999.99 then
+    raise exception 'Enter a valid quantity, unit price, and delivery charge.';
+  end if;
+  if p_status is null or p_status not in ('Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled') then
+    raise exception 'Order status is invalid.';
+  end if;
+
+  select *
+    into current_order
+    from public.orders
+    where id = p_order_id
+    for update;
+  if not found then
+    raise exception 'Order was not found.';
+  end if;
+  if current_order.product_id is not null and p_product_id is null then
+    raise exception 'A linked product cannot be removed from an order.';
+  end if;
+
+  if p_product_id is not null then
+    select *
+      into selected_product
+      from public.products
+      where id = p_product_id;
+    if not found then
+      raise exception 'Selected product was not found.';
+    end if;
+    if selected_product.type = 'shirt'
+      and (normalized_size is null or normalized_size not in ('S', 'M', 'L', 'XL', 'XXL')) then
+      raise exception 'Select a valid size for this T-shirt.';
+    end if;
+    if selected_product.type <> 'shirt' and normalized_size is not null then
+      raise exception 'This product does not use a size.';
+    end if;
+    next_product_name := selected_product.name;
+    next_product_image := selected_product.image;
+  else
+    if normalized_size is not null and normalized_size not in ('S', 'M', 'L', 'XL', 'XXL') then
+      raise exception 'Order size is invalid.';
+    end if;
+    next_product_name := current_order.product_name;
+    next_product_image := current_order.product_image;
+  end if;
+
+  update public.orders
+    set customer_name = trim(p_customer_name),
+      phone = trim(p_phone),
+      address = trim(p_address),
+      product_id = p_product_id,
+      product_name = next_product_name,
+      product_image = next_product_image,
+      quantity = p_quantity,
+      size = normalized_size,
+      unit_price = round(p_unit_price, 2),
+      delivery_charge = round(p_delivery_charge, 2),
+      total = round(p_unit_price * p_quantity + p_delivery_charge, 2),
+      status = p_status
+    where id = p_order_id;
+end;
+$$;
+
+drop policy if exists "Store admins can read order submissions" on public.order_submissions;
+create policy "Store admins can read order submissions"
+  on public.order_submissions for select
+  to authenticated
+  using (exists (select 1 from public.store_admins where user_id = auth.uid()));
+
+drop policy if exists "Store admins can review order submissions" on public.order_submissions;
+create policy "Store admins can review order submissions"
+  on public.order_submissions for update
+  to authenticated
+  using (exists (select 1 from public.store_admins where user_id = auth.uid()))
+  with check (exists (select 1 from public.store_admins where user_id = auth.uid()));
+
+create or replace function public.approve_order_submission(p_submission_id uuid)
+returns table (
+  submission_id uuid,
+  order_ids text[],
+  fbp text,
+  fbc text,
+  client_user_agent text,
+  event_source_url text
+)
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  submission public.order_submissions%rowtype;
+  created_order_ids text[];
+  requested_product record;
+begin
+  if not exists (select 1 from public.store_admins where user_id = auth.uid()) then
+    raise exception 'Store admin access is required.';
+  end if;
+
+  select *
+    into submission
+    from public.order_submissions
+    where id = p_submission_id and status = 'pending_review'
+    for update;
+
+  if not found then
+    raise exception 'Order request was not found or has already been reviewed.';
+  end if;
+
+  for requested_product in
+    select
+      (line.value->>'product_id')::uuid as product_id,
+      sum((line.value->>'quantity')::integer)::integer as quantity
+    from jsonb_array_elements(submission.items) as line(value)
+    group by (line.value->>'product_id')::uuid
+    order by (line.value->>'product_id')::uuid
+  loop
+    update public.products
+      set stock = stock - requested_product.quantity
+      where id = requested_product.product_id
+        and stock >= requested_product.quantity;
+    if not found then
+      raise exception 'A product no longer has enough stock to approve this request.';
+    end if;
+  end loop;
+
+  with inserted_orders as (
+    insert into public.orders (
+      id, product_id, customer_name, phone, address, product_name, product_image,
+      quantity, size, unit_price, delivery_charge, total, source_submission_id
+    )
+    select
+      'ORD-' || gen_random_uuid()::text,
+      (line.value->>'product_id')::uuid,
+      submission.customer_name,
+      submission.phone,
+      submission.address,
+      line.value->>'product_name',
+      line.value->>'product_image',
+      (line.value->>'quantity')::integer,
+      nullif(line.value->>'size', ''),
+      (line.value->>'unit_price')::numeric,
+      (line.value->>'delivery_charge')::numeric,
+      (line.value->>'total')::numeric,
+      submission.id
+    from jsonb_array_elements(submission.items) as line(value)
+    returning id
+  )
+  select array_agg(inserted_orders.id)
+    into created_order_ids
+    from inserted_orders;
+
+  update public.order_submissions
+    set status = 'approved', reviewed_by = auth.uid(), reviewed_at = now()
+    where id = submission.id;
+
+  return query
+    select submission.id, created_order_ids, submission.fbp, submission.fbc,
+      submission.client_user_agent, submission.event_source_url;
+end;
+$$;
+
+create or replace function public.reject_order_submission(p_submission_id uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  updated_count integer;
+begin
+  if not exists (select 1 from public.store_admins where user_id = auth.uid()) then
+    raise exception 'Store admin access is required.';
+  end if;
+
+  update public.order_submissions
+    set status = 'rejected', reviewed_by = auth.uid(), reviewed_at = now()
+    where id = p_submission_id and status = 'pending_review';
+
+  get diagnostics updated_count = row_count;
+  if updated_count = 0 then
+    raise exception 'Order request was not found or has already been reviewed.';
+  end if;
+end;
+$$;
+
+revoke all on function public.approve_order_submission(uuid) from public, anon;
+grant execute on function public.approve_order_submission(uuid) to authenticated;
+revoke all on function public.reject_order_submission(uuid) from public, anon;
+grant execute on function public.reject_order_submission(uuid) to authenticated;
+revoke all on function public.edit_order(text, text, text, text, uuid, integer, text, numeric, numeric, text) from public, anon;
+grant execute on function public.edit_order(text, text, text, text, uuid, integer, text, numeric, numeric, text) to authenticated;
 
 insert into storage.buckets (id, name, public)
 values ('product-images', 'product-images', true)

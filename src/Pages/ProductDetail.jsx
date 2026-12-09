@@ -61,6 +61,18 @@ const ProductDetail = () => {
               )}
             </div>
             <p className="mt-6 leading-7 text-gray-600">{product.description}</p>
+            {product.video && (
+              <video
+                src={product.video}
+                controls
+                playsInline
+                preload="metadata"
+                aria-label={`${product.name} product video`}
+                className="mt-6 max-h-[480px] w-full rounded-xl bg-black"
+              >
+                Your browser does not support video playback.
+              </video>
+            )}
             {isShirt && (
               <div className="mt-7">
                 <h2 className="mb-3 text-sm font-semibold text-gray-800">Select size</h2>

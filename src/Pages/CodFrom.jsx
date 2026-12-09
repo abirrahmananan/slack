@@ -1,12 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { saveOrders } from "../utils/orders";
-import { trackMetaPurchase } from "../utils/metaPixel";
+import { submitOrderForReview } from "../utils/orders";
+import { getMetaAttribution } from "../utils/metaPixel";
 import { useCart } from "../context/useCart";
 
 const CodFrom = () => {
   const location = useLocation();
   const { clearCart } = useCart();
+  const turnstileContainer = useRef(null);
+  const turnstileWidgetId = useRef(null);
+  const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
   const selectedProduct = location.state?.product || {
     name: "Premium Oversized T-Shirt",
     price: 750,
@@ -22,14 +25,59 @@ const CodFrom = () => {
   const [orderSuccess, setOrderSuccess] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderError, setOrderError] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileReady, setTurnstileReady] = useState(false);
+  const [turnstileError, setTurnstileError] = useState("");
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
   const isCartCheckout = Boolean(location.state?.fromCart);
 
   useEffect(() => {
-    if (!orderSuccess) return undefined;
+    if (!turnstileSiteKey) return undefined;
 
-    const timeoutId = window.setTimeout(() => setOrderSuccess(false), 2000);
-    return () => window.clearTimeout(timeoutId);
-  }, [orderSuccess]);
+    let active = true;
+    const renderTurnstile = () => {
+      if (!active || !turnstileContainer.current || turnstileWidgetId.current) return;
+      turnstileWidgetId.current = window.turnstile.render(turnstileContainer.current, {
+        sitekey: turnstileSiteKey,
+        callback: (token) => {
+          setTurnstileToken(token);
+          setTurnstileError("");
+        },
+        "expired-callback": () => setTurnstileToken(""),
+        "error-callback": () => {
+          setTurnstileToken("");
+          setTurnstileError("Human verification failed. Please try again.");
+        },
+      });
+      setTurnstileReady(true);
+    };
+
+    if (window.turnstile) {
+      renderTurnstile();
+    } else {
+      let script = document.querySelector('script[data-order-turnstile="true"]');
+      if (!script) {
+        script = document.createElement("script");
+        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        script.async = true;
+        script.defer = true;
+        script.dataset.orderTurnstile = "true";
+        document.head.appendChild(script);
+      }
+      script.addEventListener("load", renderTurnstile);
+      script.addEventListener("error", () => {
+        if (active) setTurnstileError("Could not load human verification. Refresh the page and try again.");
+      });
+    }
+
+    return () => {
+      active = false;
+      if (turnstileWidgetId.current && window.turnstile) {
+        window.turnstile.remove(turnstileWidgetId.current);
+      }
+      turnstileWidgetId.current = null;
+    };
+  }, [turnstileSiteKey]);
 
   const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
   const deliveryCharge = items.length
@@ -45,33 +93,39 @@ const CodFrom = () => {
     const form = e.currentTarget;
     const formData = new FormData(form);
     setOrderError("");
+    if (!turnstileSiteKey) {
+      setOrderError("Secure checkout is not configured. Please contact the store.");
+      return;
+    }
+    if (!turnstileToken) {
+      setOrderError("Complete the human verification before submitting your order.");
+      return;
+    }
     setIsSubmitting(true);
     try {
-      const savedOrders = await saveOrders(items.map((item, index) => {
-        const itemDeliveryCharge = index === 0 ? deliveryCharge : 0;
-        return {
-          customerName: formData.get("customerName"),
-          phone: formData.get("phone"),
-          address: formData.get("address"),
-          productName: item.product.name,
-          productImage: item.product.image,
+      await submitOrderForReview({
+        customerName: formData.get("customerName"),
+        phone: formData.get("phone"),
+        address: formData.get("address"),
+        items: items.map((item) => ({
+          productId: item.product.id,
           quantity: item.quantity,
           size: item.product.type === "shirt" ? item.size : null,
-          unitPrice: item.product.price,
-          deliveryCharge: itemDeliveryCharge,
-          total: item.product.price * item.quantity + itemDeliveryCharge,
-        };
-      }));
-      savedOrders.forEach((savedOrder) => {
-        void trackMetaPurchase(savedOrder.id, savedOrder.total).catch((error) => {
-          console.error("Could not send the Meta Purchase event.", error);
-        });
+        })),
+        turnstileToken,
+        honeypot: formData.get("website"),
+        idempotencyKey,
+        attribution: getMetaAttribution(),
       });
       if (isCartCheckout) clearCart();
       form.reset();
+      setTurnstileToken("");
+      if (turnstileWidgetId.current) window.turnstile.reset(turnstileWidgetId.current);
       setOrderSuccess(true);
     } catch (error) {
       setOrderError(`Could not place your order: ${error.message}`);
+      setTurnstileToken("");
+      if (turnstileWidgetId.current) window.turnstile.reset(turnstileWidgetId.current);
     } finally {
       setIsSubmitting(false);
     }
@@ -99,7 +153,7 @@ const CodFrom = () => {
 
         {orderSuccess && (
           <div role="status" aria-live="polite" className="mb-6 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-green-800">
-            Order placed successfully. Thank you for your order.
+            Order request received. We’ll verify your details and contact you to confirm before adding it to Orders.
           </div>
         )}
         {orderError && (
@@ -170,6 +224,13 @@ const CodFrom = () => {
               />
             </div>
 
+            <div
+              aria-hidden="true"
+              className="absolute -left-[10000px] h-px w-px overflow-hidden"
+            >
+              <label htmlFor="website">Leave this field empty</label>
+              <input id="website" type="text" name="website" tabIndex="-1" autoComplete="off" />
+            </div>
 
           </div>
 
@@ -278,14 +339,24 @@ const CodFrom = () => {
               </p>
             </div>
 
+            {turnstileSiteKey ? (
+              <div className="mb-5">
+                <div ref={turnstileContainer} />
+                {turnstileError && <p role="alert" className="mt-2 text-sm text-red-600">{turnstileError}</p>}
+              </div>
+            ) : (
+              <p role="alert" className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                Checkout is temporarily unavailable because the store’s bot protection (Cloudflare Turnstile) is not configured. This check helps prevent automated orders. Please contact the store owner to finish setup.
+              </p>
+            )}
 
             {/* Submit */}
             <button
               type="submit"
-              disabled={orderSuccess || isSubmitting}
+              disabled={orderSuccess || isSubmitting || !turnstileReady || !turnstileToken}
               className="w-full rounded-lg bg-red-600 px-5 py-3.5 text-base font-semibold text-white transition hover:bg-red-700 disabled:cursor-default disabled:bg-green-700"
             >
-              {isSubmitting ? "Placing order..." : orderSuccess ? "Order placed successfully" : `Place Order — ৳${total}`}
+              {isSubmitting ? "Submitting for verification..." : orderSuccess ? "Request submitted" : `Place COD Order — ৳${total}`}
             </button>
 
           </div>
