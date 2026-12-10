@@ -511,13 +511,21 @@ const Admin = () => {
         const eventResult = await Promise.allSettled([
           sendMetaCapiPurchase(approval.submission_id),
         ]);
+        const purchaseResult = eventResult[0];
         const failedEvents = eventResult.filter((result) => result.status === "rejected").length;
         const skippedEvents = eventResult.filter((result) =>
           result.status === "fulfilled" && result.value?.skipped
         ).length;
+        const duplicatePurchase = purchaseResult.status === "fulfilled" && purchaseResult.value?.duplicate;
         if (failedEvents || skippedEvents) setPurchaseRetryId(approval.submission_id);
         let eventMessage = "";
-        if (failedEvents) {
+        if (duplicatePurchase && purchaseResult.value.status === "sent") {
+          eventMessage = " Meta Purchase was already sent; the duplicate request was ignored.";
+        } else if (duplicatePurchase && purchaseResult.value.status === "processing") {
+          eventMessage = " Meta Purchase is already claimed and may still be processing; the duplicate request was ignored.";
+        } else if (duplicatePurchase) {
+          eventMessage = " Meta Purchase has an uncertain delivery status; it was not sent again to prevent duplicates.";
+        } else if (failedEvents) {
           eventMessage = ` ${failedEvents} Meta Purchase event(s) could not be sent; check Meta CAPI settings and retry after resolving the error.`;
         } else if (skippedEvents) {
           eventMessage = " Meta Purchase was skipped because Meta CAPI is disabled.";
@@ -561,6 +569,15 @@ const Admin = () => {
         return;
       }
       setPurchaseRetryId("");
+      if (result?.duplicate) {
+        const message = result.status === "sent"
+          ? "Meta Purchase was already sent; the duplicate request was ignored."
+          : result.status === "processing"
+            ? "Meta Purchase is already claimed and may still be processing; the duplicate request was ignored."
+            : "Meta Purchase has an uncertain delivery status; it was not sent again to prevent duplicates.";
+        setSubmissionsNotice(message);
+        return;
+      }
       setSubmissionsNotice("Meta Purchase event sent for the approved order.");
     } catch (error) {
       setSubmissionsError(`Could not send Meta Purchase for the approved order: ${error.message}`);

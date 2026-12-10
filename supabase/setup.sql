@@ -78,6 +78,12 @@ create table if not exists public.order_submissions (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.meta_capi_events (
+  submission_id uuid primary key references public.order_submissions(id) on delete cascade,
+  status text not null check (status in ('processing', 'sent', 'failed', 'indeterminate')),
+  updated_at timestamptz not null default now()
+);
+
 alter table public.orders
   add column if not exists source_submission_id uuid references public.order_submissions(id);
 alter table public.orders
@@ -98,6 +104,7 @@ alter table public.site_settings enable row level security;
 alter table public.meta_pixel_settings enable row level security;
 alter table public.orders enable row level security;
 alter table public.order_submissions enable row level security;
+alter table public.meta_capi_events enable row level security;
 grant select on public.products to anon, authenticated;
 grant insert, update, delete on public.products to authenticated;
 grant select on public.store_admins to authenticated;
@@ -123,6 +130,8 @@ grant delete on public.orders to authenticated;
 revoke all on public.order_submissions from anon, authenticated;
 grant select on public.order_submissions to authenticated;
 grant update (status, reviewed_by, reviewed_at) on public.order_submissions to authenticated;
+revoke all on public.meta_capi_events from public, anon, authenticated;
+grant select, insert, update on public.meta_capi_events to service_role;
 
 drop policy if exists "Products are publicly readable" on public.products;
 create policy "Products are publicly readable"

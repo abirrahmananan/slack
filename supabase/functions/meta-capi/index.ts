@@ -182,6 +182,88 @@ Deno.serve(async (request) => {
   const payload: Record<string, unknown> = { data: [event] };
   if (settings.test_event_code) payload.test_event_code = settings.test_event_code;
 
+  const { error: claimError } = await adminClient
+    .from("meta_capi_events")
+    .insert({ submission_id: body.submissionId, status: "processing" });
+  let claimed = !claimError;
+  if (claimError?.code === "23505") {
+    const { data: retryClaim, error: retryClaimError } = await adminClient
+      .from("meta_capi_events")
+      .update({ status: "processing", updated_at: new Date().toISOString() })
+      .eq("submission_id", body.submissionId)
+      .eq("status", "failed")
+      .select("submission_id")
+      .maybeSingle();
+    if (retryClaimError) {
+      console.error("Could not claim the Meta Purchase event for retry.", retryClaimError);
+      return jsonResponse({ error: "Could not safely claim the Meta Purchase event." }, 500);
+    }
+    claimed = Boolean(retryClaim);
+  } else if (claimError) {
+    console.error("Could not claim the Meta Purchase event.", claimError);
+    return jsonResponse({ error: "Could not safely claim the Meta Purchase event." }, 500);
+  }
+
+  let existingStatus: string | undefined;
+  if (!claimed) {
+    const { data: existingEvent, error: existingEventError } = await adminClient
+      .from("meta_capi_events")
+      .select("status")
+      .eq("submission_id", body.submissionId)
+      .maybeSingle();
+    if (existingEventError || !existingEvent) {
+      console.error("Could not read the existing Meta Purchase event claim.", existingEventError);
+      return jsonResponse({ error: "Could not verify the Meta Purchase event status." }, 500);
+    }
+    existingStatus = existingEvent.status;
+    if (existingStatus === "failed") {
+      const { data: retryClaim, error: retryClaimError } = await adminClient
+        .from("meta_capi_events")
+        .update({ status: "processing", updated_at: new Date().toISOString() })
+        .eq("submission_id", body.submissionId)
+        .eq("status", "failed")
+        .select("submission_id")
+        .maybeSingle();
+      if (retryClaimError) {
+        console.error("Could not claim the Meta Purchase event for retry.", retryClaimError);
+        return jsonResponse({ error: "Could not safely claim the Meta Purchase event." }, 500);
+      }
+      claimed = Boolean(retryClaim);
+      if (!claimed) {
+        const { data: latestEvent, error: latestEventError } = await adminClient
+          .from("meta_capi_events")
+          .select("status")
+          .eq("submission_id", body.submissionId)
+          .maybeSingle();
+        if (latestEventError || !latestEvent) {
+          console.error("Could not verify the latest Meta Purchase event status.", latestEventError);
+          return jsonResponse({ error: "Could not verify the Meta Purchase event status." }, 500);
+        }
+        existingStatus = latestEvent.status;
+      }
+    }
+  }
+
+  if (!claimed) {
+    return jsonResponse({
+      duplicate: true,
+      status: existingStatus,
+      eventsReceived: existingStatus === "sent" ? 1 : 0,
+    });
+  }
+
+  const updateEventStatus = async (status: "sent" | "failed" | "indeterminate") => {
+    const { error } = await adminClient
+      .from("meta_capi_events")
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq("submission_id", body.submissionId);
+    if (error) {
+      console.error(`Could not record Meta Purchase event status "${status}".`, error);
+      return false;
+    }
+    return true;
+  };
+
   let metaResponse: Response;
   try {
     metaResponse = await fetch(
@@ -194,6 +276,9 @@ Deno.serve(async (request) => {
     );
   } catch (error) {
     console.error("Could not reach Meta Conversions API.", error);
+    if (!(await updateEventStatus("indeterminate"))) {
+      return jsonResponse({ error: "Meta delivery is uncertain and its status could not be recorded." }, 500);
+    }
     return jsonResponse({ error: "Could not reach Meta Conversions API." }, 502);
   }
 
@@ -202,21 +287,36 @@ Deno.serve(async (request) => {
     metaResult = await metaResponse.json();
   } catch (error) {
     console.error("Meta Conversions API returned an invalid response.", error);
+    if (!(await updateEventStatus(metaResponse.ok ? "indeterminate" : "failed"))) {
+      return jsonResponse({ error: "Meta's response was invalid and its status could not be recorded." }, 500);
+    }
     return jsonResponse({ error: "Meta returned an invalid response for the Purchase event." }, 502);
   }
   if (!metaResponse.ok) {
     console.error("Meta Conversions API rejected the Purchase event.", metaResult);
+    if (!(await updateEventStatus("failed"))) {
+      return jsonResponse({ error: "Meta rejected the Purchase event, but its status could not be recorded." }, 500);
+    }
     return jsonResponse({ error: "Meta rejected the Purchase event. Check your Pixel ID and API token." }, 502);
   }
   if (!metaResult || typeof metaResult !== "object") {
     console.error("Meta Conversions API returned an unexpected response.", metaResult);
+    if (!(await updateEventStatus("indeterminate"))) {
+      return jsonResponse({ error: "Meta's response was unexpected and its status could not be recorded." }, 500);
+    }
     return jsonResponse({ error: "Meta returned an unexpected response for the Purchase event." }, 502);
   }
   const eventsReceived = (metaResult as Record<string, unknown>).events_received;
   if (eventsReceived !== 1) {
     console.error("Meta Conversions API did not confirm the Purchase event.", metaResult);
+    if (!(await updateEventStatus(eventsReceived === 0 ? "failed" : "indeterminate"))) {
+      return jsonResponse({ error: "Meta did not confirm the Purchase event and its status could not be recorded." }, 500);
+    }
     return jsonResponse({ error: "Meta did not confirm receipt of the Purchase event." }, 502);
   }
 
+  if (!(await updateEventStatus("sent"))) {
+    return jsonResponse({ error: "Meta accepted the Purchase event, but its status could not be recorded." }, 500);
+  }
   return jsonResponse({ eventsReceived });
 });
