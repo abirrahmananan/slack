@@ -1,3 +1,4 @@
+
 import React, { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { submitOrderForReview } from "../utils/orders";
@@ -46,7 +47,7 @@ const CodFrom = () => {
         "expired-callback": () => setTurnstileToken(""),
         "error-callback": () => {
           setTurnstileToken("");
-          setTurnstileError("Human verification failed. Please try again.");
+          setTurnstileError("মানব যাচাইকরণ ব্যর্থ হয়েছে। আবার চেষ্টা করুন।");
         },
       });
       setTurnstileReady(true);
@@ -66,7 +67,7 @@ const CodFrom = () => {
       }
       script.addEventListener("load", renderTurnstile);
       script.addEventListener("error", () => {
-        if (active) setTurnstileError("Could not load human verification. Refresh the page and try again.");
+        if (active) setTurnstileError("মানব যাচাইকরণ চালু করা যায়নি। পৃষ্ঠাটি রিফ্রেশ করে আবার চেষ্টা করুন।");
       });
     }
 
@@ -94,11 +95,11 @@ const CodFrom = () => {
     const formData = new FormData(form);
     setOrderError("");
     if (!turnstileSiteKey) {
-      setOrderError("Secure checkout is not configured. Please contact the store.");
+      setOrderError("নিরাপদ চেকআউট চালু করা নেই। অনুগ্রহ করে স্টোরের সাথে যোগাযোগ করুন।");
       return;
     }
     if (!turnstileToken) {
-      setOrderError("Complete the human verification before submitting your order.");
+      setOrderError("অর্ডার জমা দেওয়ার আগে মানব যাচাইকরণ সম্পন্ন করুন।");
       return;
     }
     setIsSubmitting(true);
@@ -123,7 +124,7 @@ const CodFrom = () => {
       if (turnstileWidgetId.current) window.turnstile.reset(turnstileWidgetId.current);
       setOrderSuccess(true);
     } catch (error) {
-      setOrderError(`Could not place your order: ${error.message}`);
+      setOrderError(`আপনার অর্ডার জমা দেওয়া যায়নি: ${error.message}`);
       setTurnstileToken("");
       if (turnstileWidgetId.current) window.turnstile.reset(turnstileWidgetId.current);
     } finally {
@@ -136,24 +137,24 @@ const CodFrom = () => {
 
       <div className="mx-auto max-w-6xl">
 
-        {/* Heading */}
+        {/* শিরোনাম */}
         <div className="mb-8 max-w-2xl">
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-red-600">
-            Cash On Delivery
+            ক্যাশ অন ডেলিভারি
           </p>
 
           <h1 className="mt-2 text-3xl font-bold text-gray-900 sm:text-4xl">
-            Complete Your Order
+            অর্ডার সম্পন্ন করুন
           </h1>
 
           <p className="mt-2 text-gray-600">
-            Enter your delivery details and review your order.
+            আপনার ডেলিভারির তথ্য প্রদান করুন এবং অর্ডারটি যাচাই করুন।
           </p>
         </div>
 
         {orderSuccess && (
           <div role="status" aria-live="polite" className="mb-6 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-green-800">
-            Order request received. We’ll verify your details and contact you to confirm before adding it to Orders.
+            আপনার অর্ডারের অনুরোধ গ্রহণ করা হয়েছে। অর্ডার নিশ্চিত করার আগে আমরা আপনার তথ্য যাচাই করে আপনার সাথে যোগাযোগ করব।
           </div>
         )}
         {orderError && (
@@ -167,34 +168,33 @@ const CodFrom = () => {
           className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2"
         >
 
-          {/* Customer Information */}
+          {/* গ্রাহকের তথ্য */}
           <div className="rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
 
             <h2 className="mb-6 text-lg font-bold text-gray-900">
-              Customer Information
+              গ্রাহকের তথ্য
             </h2>
 
-            {/* Name */}
+            {/* নাম */}
             <div className="mb-5">
               <label htmlFor="customer-name" className="mb-2 block text-sm font-medium text-gray-700">
-                Full Name
+                সম্পূর্ণ নাম
               </label>
 
               <input
                 id="customer-name"
                 type="text"
                 name="customerName"
-                placeholder="Enter your full name"
+                placeholder="আপনার সম্পূর্ণ নাম লিখুন"
                 required
                 className="w-full rounded-lg border border-gray-300 px-3.5 py-3 outline-none transition focus:border-red-600 focus:ring-2 focus:ring-red-100"
               />
             </div>
 
-
-            {/* Phone */}
+            {/* মোবাইল নম্বর */}
             <div className="mb-5">
               <label htmlFor="customer-phone" className="mb-2 block text-sm font-medium text-gray-700">
-                Phone Number
+                মোবাইল নম্বর
               </label>
 
               <input
@@ -207,18 +207,17 @@ const CodFrom = () => {
               />
             </div>
 
-
-            {/* Address */}
+            {/* ঠিকানা */}
             <div className="mb-5">
               <label htmlFor="customer-address" className="mb-2 block text-sm font-medium text-gray-700">
-                Full Address
+                সম্পূর্ণ ঠিকানা
               </label>
 
               <textarea
                 id="customer-address"
                 name="address"
                 rows="4"
-                placeholder="House, Road, Area..."
+                placeholder="বাড়ি নম্বর, রোড নম্বর, এলাকা..."
                 required
                 className="w-full resize-none rounded-lg border border-gray-300 px-3.5 py-3 outline-none transition focus:border-red-600 focus:ring-2 focus:ring-red-100"
               />
@@ -228,20 +227,18 @@ const CodFrom = () => {
               aria-hidden="true"
               className="absolute -left-[10000px] h-px w-px overflow-hidden"
             >
-              <label htmlFor="website">Leave this field empty</label>
+              <label htmlFor="website">এই ঘরটি খালি রাখুন</label>
               <input id="website" type="text" name="website" tabIndex="-1" autoComplete="off" />
             </div>
 
           </div>
 
-
-          {/* Order Summary */}
+          {/* অর্ডারের বিবরণ */}
           <div className="h-fit rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
 
             <h2 className="mb-6 text-lg font-bold text-gray-900">
-              Order Summary
+              অর্ডারের বিবরণ
             </h2>
-
 
             {items.map((item) => (
               <div key={item.key} className="flex gap-4 border-b border-gray-200 py-5">
@@ -252,7 +249,7 @@ const CodFrom = () => {
                 />
                 <div className="min-w-0 flex-1">
                   <h3 className="font-bold text-gray-900">{item.product.name}</h3>
-                  <p className="mt-1 text-sm text-gray-500">৳{item.product.price} each</p>
+                  <p className="mt-1 text-sm text-gray-500">প্রতি পিস ৳{item.product.price}</p>
                   {item.product.type === "shirt" && (
                     <div className="mt-3 flex flex-wrap gap-2">
                       {["S", "M", "L", "XL", "XXL"].map((option) => (
@@ -274,14 +271,14 @@ const CodFrom = () => {
                     </div>
                   )}
                   <div className="mt-3 flex items-center gap-3">
-                    <span className="text-sm font-semibold text-gray-700">Qty</span>
+                    <span className="text-sm font-semibold text-gray-700">পরিমাণ</span>
                     <button
                       type="button"
                       onClick={() => setItems((currentItems) => currentItems.map((currentItem) =>
                         currentItem.key === item.key
                           ? { ...currentItem, quantity: Math.max(1, currentItem.quantity - 1) }
                           : currentItem))}
-                      aria-label={`Decrease quantity of ${item.product.name}`}
+                      aria-label={`${item.product.name} এর পরিমাণ কমান`}
                       className="h-8 w-8 rounded-md border border-gray-300 text-lg hover:bg-gray-100"
                     >
                       -
@@ -293,7 +290,7 @@ const CodFrom = () => {
                         currentItem.key === item.key
                           ? { ...currentItem, quantity: currentItem.quantity + 1 }
                           : currentItem))}
-                      aria-label={`Increase quantity of ${item.product.name}`}
+                      aria-label={`${item.product.name} এর পরিমাণ বাড়ান`}
                       className="h-8 w-8 rounded-md border border-gray-300 text-lg hover:bg-gray-100"
                     >
                       +
@@ -304,38 +301,35 @@ const CodFrom = () => {
               </div>
             ))}
 
-
-            {/* Price Details */}
+            {/* মূল্য বিবরণ */}
             <div className="space-y-3 border-b border-gray-200 py-5">
 
               <div className="flex justify-between text-gray-600">
-                <span>Product subtotal</span>
+                <span>পণ্যের মোট মূল্য</span>
                 <span>৳{subtotal}</span>
               </div>
 
               <div className="flex justify-between text-gray-600">
-                <span>Delivery Charge</span>
+                <span>ডেলিভারি চার্জ</span>
                 <span>৳{deliveryCharge}</span>
               </div>
 
             </div>
 
-
-            {/* Total */}
+            {/* সর্বমোট */}
             <div className="flex justify-between py-5 text-xl font-bold">
-              <span>Total</span>
+              <span>সর্বমোট</span>
               <span>৳{total}</span>
             </div>
 
-
-            {/* COD */}
+            {/* ক্যাশ অন ডেলিভারি */}
             <div className="mb-5 rounded-lg border border-gray-200 bg-gray-50 p-4">
               <p className="font-semibold text-gray-900">
-                Cash on Delivery
+                ক্যাশ অন ডেলিভারি
               </p>
 
               <p className="mt-1 text-sm text-gray-500">
-                Pay when your order is delivered to you.
+                পণ্য হাতে পাওয়ার পর মূল্য পরিশোধ করুন।
               </p>
             </div>
 
@@ -346,17 +340,17 @@ const CodFrom = () => {
               </div>
             ) : (
               <p role="alert" className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                Checkout is temporarily unavailable because the store’s bot protection (Cloudflare Turnstile) is not configured. This check helps prevent automated orders. Please contact the store owner to finish setup.
+                বট প্রতিরোধ ব্যবস্থা (Cloudflare Turnstile) চালু করা হয়নি। তাই চেকআউট সাময়িকভাবে বন্ধ রয়েছে। স্বয়ংক্রিয় ভুয়া অর্ডার প্রতিরোধে এই যাচাইকরণ প্রয়োজন। অর্ডার সম্পন্ন করতে অনুগ্রহ করে স্টোরের মালিকের সাথে যোগাযোগ করুন।
               </p>
             )}
 
-            {/* Submit */}
+            {/* অর্ডার জমা দিন */}
             <button
               type="submit"
               disabled={orderSuccess || isSubmitting || !turnstileReady || !turnstileToken}
               className="w-full rounded-lg bg-red-600 px-5 py-3.5 text-base font-semibold text-white transition hover:bg-red-700 disabled:cursor-default disabled:bg-green-700"
             >
-              {isSubmitting ? "Submitting for verification..." : orderSuccess ? "Request submitted" : `Place COD Order — ৳${total}`}
+              {isSubmitting ? "যাচাইয়ের জন্য জমা দেওয়া হচ্ছে..." : orderSuccess ? "অর্ডারের অনুরোধ জমা হয়েছে" : `অর্ডার নিশ্চিত করুন — ৳${total}`}
             </button>
 
           </div>
