@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import ProductImage from "../components/ProductImage";
+import ProductMediaCarousel from "../components/ProductMediaCarousel";
 import { useCart } from "../context/useCart";
 import { getProducts, loadProducts } from "../utils/products";
 
@@ -49,8 +49,12 @@ const ProductDetail = () => {
         <Link to={isShirt ? "/tshirt" : "/wallet"} className="mb-6 inline-block text-sm font-semibold text-gray-600 hover:text-red-600">
           ← Back to {isShirt ? "T-shirts" : "wallets"}
         </Link>
-        <div className="grid overflow-hidden rounded-2xl bg-white shadow-sm md:grid-cols-2">
-          <ProductImage product={product} className="h-[360px] sm:h-[560px]" />
+        <div className="grid overflow-hidden rounded-2xl bg-white shadow-sm lg:grid-cols-2">
+          <ProductMediaCarousel
+            key={product.id}
+            product={product}
+            className="aspect-[4/5] sm:aspect-[16/10] lg:aspect-auto lg:h-[560px]"
+          />
           <div className="p-6 sm:p-10">
             <p className="text-sm font-bold uppercase tracking-widest text-red-600">{product.category}</p>
             <h1 className="mt-3 text-3xl font-black text-gray-900 sm:text-4xl">{product.name}</h1>
@@ -61,18 +65,6 @@ const ProductDetail = () => {
               )}
             </div>
             <p className="mt-6 leading-7 text-gray-600">{product.description}</p>
-            {product.video && (
-              <video
-                src={product.video}
-                controls
-                playsInline
-                preload="metadata"
-                aria-label={`${product.name} product video`}
-                className="mt-6 max-h-[480px] w-full rounded-xl bg-black"
-              >
-                Your browser does not support video playback.
-              </video>
-            )}
             {isShirt && (
               <div className="mt-7">
                 <h2 className="mb-3 text-sm font-semibold text-gray-800">Select size</h2>

@@ -71,6 +71,25 @@ export const loadOrderSubmissions = async () => {
   return data.map(mapOrderSubmission);
 };
 
+const getOrderSubmissionError = async (error) => {
+  const response = error?.context;
+  if (!response || typeof response.clone !== "function") return error;
+
+  try {
+    const body = await response.clone().json();
+    const message = typeof body?.error === "string"
+      ? body.error
+      : typeof body?.message === "string"
+        ? body.message
+        : "";
+    if (message) return new Error(message);
+  } catch {
+    return new Error(`Checkout could not process the request (HTTP ${response.status}). Please try again or contact the store.`);
+  }
+
+  return new Error(`Checkout could not process the request (HTTP ${response.status}). Please try again or contact the store.`);
+};
+
 export const submitOrderForReview = async ({
   customerName,
   phone,
@@ -96,7 +115,7 @@ export const submitOrderForReview = async ({
     },
   });
 
-  if (error) throw error;
+  if (error) throw await getOrderSubmissionError(error);
   if (data?.error) throw new Error(data.error);
   return data;
 };

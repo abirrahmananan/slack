@@ -1,7 +1,8 @@
 import { useState } from "react";
 
-const ProductImage = ({ product, className }) => {
+const ProductImage = ({ product, className, imageFit = "object-cover" }) => {
   const [showBack, setShowBack] = useState(false);
+  const hoverScaleClass = imageFit === "object-contain" ? "" : "group-hover:scale-105";
 
   return (
     <div
@@ -23,14 +24,14 @@ const ProductImage = ({ product, className }) => {
         <img
           src={product.image}
           alt={`${product.name} front`}
-          className={`absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105 ${product.backImage && showBack ? "opacity-0" : "opacity-100"}`}
+          className={`absolute inset-0 h-full w-full ${imageFit} transition duration-500 ${hoverScaleClass} ${product.backImage && showBack ? "opacity-0" : "opacity-100"}`}
         />
         {product.backImage && (
           <>
             <img
               src={product.backImage}
               alt={`${product.name} back`}
-              className={`absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105 ${showBack ? "opacity-100" : "opacity-0"}`}
+              className={`absolute inset-0 h-full w-full ${imageFit} transition duration-500 ${hoverScaleClass} ${showBack ? "opacity-100" : "opacity-0"}`}
             />
             <span className="pointer-events-none absolute bottom-2 right-2 rounded-full bg-black/65 px-2.5 py-1 text-xs font-semibold text-white">
               {showBack ? "Back view" : "Tap to view back"}
