@@ -108,7 +108,10 @@ Deno.serve(async (request) => {
       const secretKeys: Record<string, unknown> = JSON.parse(secretKeysEnvironment);
       if (typeof secretKeys.default === "string") serviceRoleKey = secretKeys.default;
     } catch (error) {
-      console.error("The Supabase secret-key configuration is invalid.", error);
+      console.error(
+        "The Supabase secret-key configuration is invalid.",
+        error instanceof Error ? error.name : "Unknown configuration error.",
+      );
       return jsonResponse({ error: "Secure checkout is not configured on the server." }, 503);
     }
   }
@@ -131,7 +134,10 @@ Deno.serve(async (request) => {
     }
     turnstileResult = await verifyResponse.json();
   } catch (error) {
-    console.error("Could not verify the Turnstile token.", error);
+    console.error(
+      "Could not verify the Turnstile token.",
+      error instanceof Error ? error.name : "Unknown verification error.",
+    );
     return jsonResponse({ error: "Human verification is temporarily unavailable. Please try again." }, 502);
   }
   if (!turnstileResult.success || !turnstileResult.hostname) {
@@ -143,14 +149,18 @@ Deno.serve(async (request) => {
     : {};
   const origin = request.headers.get("origin");
   let eventSourceUrl: string | null = null;
-  if (origin) {
+  const submittedEventSourceUrl = cleanString(attribution.eventSourceUrl, 2048);
+  if (origin && submittedEventSourceUrl) {
     try {
       const parsedOrigin = new URL(origin);
+      const submittedUrl = new URL(submittedEventSourceUrl);
       if (
         ["http:", "https:"].includes(parsedOrigin.protocol)
+        && ["http:", "https:"].includes(submittedUrl.protocol)
         && parsedOrigin.hostname === turnstileResult.hostname
+        && submittedUrl.origin === parsedOrigin.origin
       ) {
-        eventSourceUrl = `${parsedOrigin.origin}/cod-from`;
+        eventSourceUrl = `${submittedUrl.origin}${submittedUrl.pathname}`;
       }
     } catch {
       eventSourceUrl = null;
@@ -165,11 +175,11 @@ Deno.serve(async (request) => {
   });
   const { data: existingSubmission, error: existingError } = await adminClient
     .from("order_submissions")
-    .select("id,phone,status")
+    .select("id,phone,status,meta_event_id")
     .eq("idempotency_key", idempotencyKey)
     .maybeSingle();
   if (existingError) {
-    console.error("Could not check the order idempotency key.", existingError);
+    console.error("Could not check the order idempotency key.", existingError.code || "Unknown database error.");
     return jsonResponse({ error: "Could not securely validate the order. Please try again." }, 500);
   }
   if (existingSubmission) {
@@ -178,6 +188,7 @@ Deno.serve(async (request) => {
     }
     return jsonResponse({
       submissionId: existingSubmission.id,
+      eventId: existingSubmission.meta_event_id,
       status: existingSubmission.status,
       message: "Order request was already received.",
     }, 200);
@@ -189,7 +200,7 @@ Deno.serve(async (request) => {
     .eq("phone", phone)
     .gte("created_at", new Date(Date.now() - 60 * 60 * 1000).toISOString());
   if (rateLimitError) {
-    console.error("Could not apply the order submission rate limit.", rateLimitError);
+    console.error("Could not apply the order submission rate limit.", rateLimitError.code || "Unknown database error.");
     return jsonResponse({ error: "Could not securely validate the order. Please try again." }, 500);
   }
   if ((count || 0) >= 3) {
@@ -202,7 +213,7 @@ Deno.serve(async (request) => {
     .select("id,name,image,type,price,stock,delivery_charge")
     .in("id", productIds);
   if (productsError) {
-    console.error("Could not verify checkout products.", productsError);
+    console.error("Could not verify checkout products.", productsError.code || "Unknown database error.");
     return jsonResponse({ error: "Could not verify product availability. Please try again." }, 500);
   }
   const productById = new Map((products || []).map((product) => [product.id, product]));
@@ -268,34 +279,36 @@ Deno.serve(async (request) => {
         || null,
       event_source_url: eventSourceUrl,
     })
-    .select("id")
+    .select("id,meta_event_id")
     .single();
   if (insertError) {
     if (insertError.code === "23505") {
       const { data: duplicate, error: duplicateError } = await adminClient
         .from("order_submissions")
-        .select("id,phone,status")
+        .select("id,phone,status,meta_event_id")
         .eq("idempotency_key", idempotencyKey)
         .maybeSingle();
       if (duplicateError) {
-        console.error("Could not retrieve the duplicate order request.", duplicateError);
+        console.error("Could not retrieve the duplicate order request.", duplicateError.code || "Unknown database error.");
         return jsonResponse({ error: "Could not confirm your order request. Please contact the store." }, 500);
       }
       if (duplicate?.phone === phone) {
         return jsonResponse({
           submissionId: duplicate.id,
+          eventId: duplicate.meta_event_id,
           status: duplicate.status,
           message: "Order request was already received.",
         }, 200);
       }
       return jsonResponse({ error: "Order request identifier has already been used." }, 409);
     }
-    console.error("Could not save the order for review.", insertError);
+    console.error("Could not save the order for review.", insertError.code || "Unknown database error.");
     return jsonResponse({ error: "Could not save your order request. Please try again." }, 500);
   }
 
   return jsonResponse({
     submissionId: submission.id,
+    eventId: submission.meta_event_id,
     status: "pending_review",
     message: "Order request received for review.",
   }, 201);

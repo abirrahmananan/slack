@@ -29,7 +29,20 @@ const CodFrom = () => {
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileReady, setTurnstileReady] = useState(false);
   const [turnstileError, setTurnstileError] = useState("");
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [idempotencyKey] = useState(() => {
+    const storageKey = "shoulder-slack-order-idempotency";
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) || "null");
+      if (saved?.locationKey === location.key && typeof saved.key === "string") {
+        return saved.key;
+      }
+      const key = crypto.randomUUID();
+      sessionStorage.setItem(storageKey, JSON.stringify({ locationKey: location.key, key }));
+      return key;
+    } catch {
+      return crypto.randomUUID();
+    }
+  });
   const isCartCheckout = Boolean(location.state?.fromCart);
 
   useEffect(() => {
@@ -104,7 +117,7 @@ const CodFrom = () => {
     }
     setIsSubmitting(true);
     try {
-      await submitOrderForReview({
+      const submission = await submitOrderForReview({
         customerName: formData.get("customerName"),
         phone: formData.get("phone"),
         address: formData.get("address"),
@@ -118,6 +131,13 @@ const CodFrom = () => {
         idempotencyKey,
         attribution: getMetaAttribution(),
       });
+      if (
+        !submission?.submissionId
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submission.eventId || "")
+        || !["pending_review", "approved"].includes(submission.status)
+      ) {
+        throw new Error("This checkout was already rejected or did not return a valid order confirmation.");
+      }
       if (isCartCheckout) clearCart();
       form.reset();
       setTurnstileToken("");

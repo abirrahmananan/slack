@@ -16,10 +16,16 @@ const MetaPixelTracker = () => {
     const loadSettings = () => {
       loadPublicMetaPixelSettings()
         .then((pixelSettings) => {
-          if (active) setSettings(pixelSettings);
+          if (active) {
+            setSettings(pixelSettings);
+          }
         })
         .catch((error) => {
           console.error("Could not load public Meta Pixel settings.", error);
+          if (active) {
+            disableMetaPixel();
+            setSettings({ enabled: false, pixelId: "" });
+          }
         });
     };
 
@@ -37,9 +43,10 @@ const MetaPixelTracker = () => {
       disableMetaPixel();
       return;
     }
-    initializeMetaPixel(settings.pixelId);
-    trackMetaPageView();
-  }, [location.pathname, settings]);
+    if (initializeMetaPixel(settings.pixelId)) {
+      trackMetaPageView(`${location.pathname}${location.search}${location.hash}`);
+    }
+  }, [location.pathname, location.search, location.hash, settings]);
 
   return null;
 };

@@ -62,6 +62,7 @@ create table if not exists public.orders (
 create table if not exists public.order_submissions (
   id uuid primary key default gen_random_uuid(),
   idempotency_key uuid not null unique,
+  meta_event_id uuid not null default gen_random_uuid(),
   customer_name text not null check (length(trim(customer_name)) > 0),
   phone text not null check (length(trim(phone)) > 0),
   address text not null check (length(trim(address)) > 0),
@@ -80,9 +81,33 @@ create table if not exists public.order_submissions (
 
 create table if not exists public.meta_capi_events (
   submission_id uuid primary key references public.order_submissions(id) on delete cascade,
+  event_id uuid not null,
   status text not null check (status in ('processing', 'sent', 'failed', 'indeterminate')),
   updated_at timestamptz not null default now()
 );
+
+alter table public.order_submissions
+  add column if not exists meta_event_id uuid;
+update public.order_submissions
+  set meta_event_id = gen_random_uuid()
+  where meta_event_id is null;
+alter table public.order_submissions
+  alter column meta_event_id set default gen_random_uuid(),
+  alter column meta_event_id set not null;
+create unique index if not exists order_submissions_meta_event_id_key
+  on public.order_submissions(meta_event_id);
+
+alter table public.meta_capi_events
+  add column if not exists event_id uuid;
+update public.meta_capi_events as events
+  set event_id = submissions.meta_event_id
+  from public.order_submissions as submissions
+  where events.submission_id = submissions.id
+    and events.event_id is null;
+alter table public.meta_capi_events
+  alter column event_id set not null;
+create unique index if not exists meta_capi_events_event_id_key
+  on public.meta_capi_events(event_id);
 
 alter table public.orders
   add column if not exists source_submission_id uuid references public.order_submissions(id);

@@ -37,7 +37,10 @@ Deno.serve(async (request) => {
       const secretKeys: Record<string, unknown> = JSON.parse(secretKeysEnvironment);
       if (typeof secretKeys.default === "string") serviceRoleKey = secretKeys.default;
     } catch (error) {
-      console.error("The Supabase secret-key configuration is invalid.", error);
+      console.error(
+        "The Supabase secret-key configuration is invalid.",
+        error instanceof Error ? error.name : "Unknown configuration error.",
+      );
       return jsonResponse({ error: "Meta CAPI is not configured on the server." }, 500);
     }
   }
@@ -46,23 +49,27 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "Meta CAPI is not configured on the server." }, 500);
   }
 
-  let body: {
-    submissionId?: unknown;
-    eventId?: unknown;
-  };
+  const contentLength = Number(request.headers.get("content-length") || 0);
+  if (contentLength > 4_096) {
+    return jsonResponse({ error: "Request body is too large." }, 413);
+  }
+
+  let body: { submissionId?: unknown };
   try {
-    body = await request.json();
+    const rawBody = await request.text();
+    if (new TextEncoder().encode(rawBody).length > 4_096) {
+      return jsonResponse({ error: "Request body is too large." }, 413);
+    }
+    body = JSON.parse(rawBody);
   } catch {
     return jsonResponse({ error: "Request body must be valid JSON." }, 400);
   }
 
   if (
     typeof body.submissionId !== "string"
-    || body.submissionId.length < 1
-    || body.submissionId.length > 128
-    || body.eventId !== body.submissionId
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.submissionId)
   ) {
-    return jsonResponse({ error: "A valid approved submission ID and matching event ID are required." }, 400);
+    return jsonResponse({ error: "A valid order submission ID is required." }, 400);
   }
 
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
@@ -82,24 +89,24 @@ Deno.serve(async (request) => {
     .eq("user_id", authenticatedUser.user.id)
     .maybeSingle();
   if (adminError) {
-    console.error("Could not verify Meta CAPI administrator access.", adminError);
+    console.error("Could not verify Meta CAPI administrator access.", adminError.code || "Unknown database error.");
     return jsonResponse({ error: "Could not verify admin access." }, 500);
   }
   if (!adminRecord) return jsonResponse({ error: "Store admin access is required." }, 403);
 
   const [
     { data: submission, error: submissionError },
-    { count: officialOrderCount, error: ordersError },
+    { data: officialOrders, error: ordersError },
     { data: settings, error: settingsError },
   ] = await Promise.all([
     adminClient
       .from("order_submissions")
-      .select("id,customer_name,phone,items,total,status,fbp,fbc,client_user_agent,event_source_url")
+      .select("id,meta_event_id,customer_name,phone,status,reviewed_at,fbp,fbc,client_user_agent,event_source_url")
       .eq("id", body.submissionId)
       .maybeSingle(),
     adminClient
       .from("orders")
-      .select("id", { count: "exact", head: true })
+      .select("id,product_id,quantity,unit_price,total,status")
       .eq("source_submission_id", body.submissionId),
     adminClient
       .from("meta_pixel_settings")
@@ -109,11 +116,19 @@ Deno.serve(async (request) => {
   ]);
 
   if (submissionError || ordersError || settingsError) {
-    console.error("Could not load the approved order or Meta CAPI settings.", submissionError || ordersError || settingsError);
+    const databaseError = submissionError || ordersError || settingsError;
+    console.error("Could not load the approved order or Meta CAPI settings.", databaseError.code || "Unknown database error.");
     return jsonResponse({ error: "Could not load the approved order tracking settings." }, 500);
   }
-  if (!submission || submission.status !== "approved" || !officialOrderCount) {
+  if (!submission || submission.status !== "approved" || !officialOrders?.length) {
     return jsonResponse({ error: "Only an approved order request can trigger Purchase." }, 403);
+  }
+  if (officialOrders.some((order) => order.status === "Cancelled")) {
+    return jsonResponse({ skipped: true, reason: "cancelled_order" }, 409);
+  }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submission.meta_event_id || "")) {
+    console.error("The approved order is missing its persisted Meta event ID.");
+    return jsonResponse({ error: "The approved order has no valid Purchase event ID." }, 500);
   }
   if (!settings?.enabled) return jsonResponse({ skipped: true });
   if (!settings.pixel_id || !/^\d+$/.test(settings.pixel_id) || !settings.capi_token) {
@@ -125,7 +140,12 @@ Deno.serve(async (request) => {
   const phone = normalizedPhone.startsWith("0") && normalizedPhone.length === 11
     ? `880${normalizedPhone.slice(1)}`
     : normalizedPhone;
-  const nameParts = submission.customer_name.trim().toLowerCase().split(/\s+/);
+  const normalizedName = submission.customer_name
+    .trim()
+    .toLowerCase()
+    .replace(/\p{P}/gu, "")
+    .normalize("NFC");
+  const nameParts = normalizedName.split(/\s+/);
   const firstName = nameParts.shift() || "";
   const lastName = nameParts.join(" ");
   const userAgent = submission.client_user_agent || undefined;
@@ -160,22 +180,45 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "The website URL is required for a Purchase event." }, 400);
   }
 
-  const items = Array.isArray(submission.items) ? submission.items : [];
-  const itemCount = items.reduce((count, item) =>
-    count + (Number.isInteger(item.quantity) ? Number(item.quantity) : 0), 0
+  const itemCount = officialOrders.reduce((count, order) =>
+    count + (Number.isInteger(order.quantity) ? Number(order.quantity) : 0), 0
   );
+  const orderValue = officialOrders.reduce((value, order) => value + Number(order.total), 0);
+  if (
+    !Number.isInteger(itemCount)
+    || itemCount < 1
+    || !Number.isFinite(orderValue)
+    || orderValue <= 0
+    || !submission.reviewed_at
+    || !Number.isFinite(Date.parse(submission.reviewed_at))
+  ) {
+    console.error("The approved order has invalid database totals or review time.");
+    return jsonResponse({ error: "The approved order data is incomplete." }, 500);
+  }
+  const contents = officialOrders
+    .filter((order) => typeof order.product_id === "string")
+    .map((order) => ({
+      id: order.product_id,
+      quantity: order.quantity,
+      item_price: Number(order.unit_price),
+    }));
+  const contentIds = [...new Set(contents.map((item) => item.id))];
+  const customData: Record<string, unknown> = {
+    currency: "BDT",
+    value: Math.round(orderValue * 100) / 100,
+    content_type: "product",
+    num_items: itemCount,
+    order_id: officialOrders.map((order) => order.id).join(","),
+  };
+  if (contentIds.length) customData.content_ids = contentIds;
+  if (contents.length) customData.contents = contents;
   const event: Record<string, unknown> = {
     event_name: "Purchase",
-    event_time: Math.floor(Date.now() / 1000),
-    event_id: body.submissionId,
+    event_time: Math.floor(Date.parse(submission.reviewed_at) / 1000),
+    event_id: submission.meta_event_id,
     action_source: "website",
     user_data: userData,
-    custom_data: {
-      currency: "BDT",
-      value: Number(submission.total),
-      content_name: items.map((item) => item.product_name).filter(Boolean).join(", "),
-      num_items: itemCount,
-    },
+    custom_data: customData,
     event_source_url: eventSourceUrl,
   };
 
@@ -184,64 +227,45 @@ Deno.serve(async (request) => {
 
   const { error: claimError } = await adminClient
     .from("meta_capi_events")
-    .insert({ submission_id: body.submissionId, status: "processing" });
+    .insert({
+      submission_id: body.submissionId,
+      event_id: submission.meta_event_id,
+      status: "processing",
+    });
   let claimed = !claimError;
+  let existingStatus: string | undefined;
   if (claimError?.code === "23505") {
     const { data: retryClaim, error: retryClaimError } = await adminClient
       .from("meta_capi_events")
       .update({ status: "processing", updated_at: new Date().toISOString() })
       .eq("submission_id", body.submissionId)
+      .eq("event_id", submission.meta_event_id)
       .eq("status", "failed")
       .select("submission_id")
       .maybeSingle();
     if (retryClaimError) {
-      console.error("Could not claim the Meta Purchase event for retry.", retryClaimError);
+      console.error("Could not claim the Meta Purchase event for retry.", retryClaimError.code || "Unknown database error.");
       return jsonResponse({ error: "Could not safely claim the Meta Purchase event." }, 500);
     }
     claimed = Boolean(retryClaim);
-  } else if (claimError) {
-    console.error("Could not claim the Meta Purchase event.", claimError);
-    return jsonResponse({ error: "Could not safely claim the Meta Purchase event." }, 500);
-  }
-
-  let existingStatus: string | undefined;
-  if (!claimed) {
-    const { data: existingEvent, error: existingEventError } = await adminClient
-      .from("meta_capi_events")
-      .select("status")
-      .eq("submission_id", body.submissionId)
-      .maybeSingle();
-    if (existingEventError || !existingEvent) {
-      console.error("Could not read the existing Meta Purchase event claim.", existingEventError);
-      return jsonResponse({ error: "Could not verify the Meta Purchase event status." }, 500);
-    }
-    existingStatus = existingEvent.status;
-    if (existingStatus === "failed") {
-      const { data: retryClaim, error: retryClaimError } = await adminClient
+    if (!claimed) {
+      const { data: existingEvent, error: existingEventError } = await adminClient
         .from("meta_capi_events")
-        .update({ status: "processing", updated_at: new Date().toISOString() })
+        .select("event_id,status")
         .eq("submission_id", body.submissionId)
-        .eq("status", "failed")
-        .select("submission_id")
         .maybeSingle();
-      if (retryClaimError) {
-        console.error("Could not claim the Meta Purchase event for retry.", retryClaimError);
-        return jsonResponse({ error: "Could not safely claim the Meta Purchase event." }, 500);
+      if (existingEventError || !existingEvent || existingEvent.event_id !== submission.meta_event_id) {
+        console.error(
+          "Could not verify the existing Meta Purchase event claim.",
+          existingEventError?.code || "Unknown database error.",
+        );
+        return jsonResponse({ error: "Could not verify the Meta Purchase event status." }, 500);
       }
-      claimed = Boolean(retryClaim);
-      if (!claimed) {
-        const { data: latestEvent, error: latestEventError } = await adminClient
-          .from("meta_capi_events")
-          .select("status")
-          .eq("submission_id", body.submissionId)
-          .maybeSingle();
-        if (latestEventError || !latestEvent) {
-          console.error("Could not verify the latest Meta Purchase event status.", latestEventError);
-          return jsonResponse({ error: "Could not verify the Meta Purchase event status." }, 500);
-        }
-        existingStatus = latestEvent.status;
-      }
+      existingStatus = existingEvent.status;
     }
+  } else if (claimError) {
+    console.error("Could not claim the Meta Purchase event.", claimError.code || "Unknown database error.");
+    return jsonResponse({ error: "Could not safely claim the Meta Purchase event." }, 500);
   }
 
   if (!claimed) {
@@ -249,6 +273,7 @@ Deno.serve(async (request) => {
       duplicate: true,
       status: existingStatus,
       eventsReceived: existingStatus === "sent" ? 1 : 0,
+      eventId: submission.meta_event_id,
     });
   }
 
@@ -256,9 +281,10 @@ Deno.serve(async (request) => {
     const { error } = await adminClient
       .from("meta_capi_events")
       .update({ status, updated_at: new Date().toISOString() })
-      .eq("submission_id", body.submissionId);
+      .eq("submission_id", body.submissionId)
+      .eq("event_id", submission.meta_event_id);
     if (error) {
-      console.error(`Could not record Meta Purchase event status "${status}".`, error);
+      console.error(`Could not record Meta Purchase event status "${status}".`, error.code || "Unknown database error.");
       return false;
     }
     return true;
@@ -275,7 +301,7 @@ Deno.serve(async (request) => {
       },
     );
   } catch (error) {
-    console.error("Could not reach Meta Conversions API.", error);
+    console.error("Could not reach Meta Conversions API.", error instanceof Error ? error.name : "Unknown network error.");
     if (!(await updateEventStatus("indeterminate"))) {
       return jsonResponse({ error: "Meta delivery is uncertain and its status could not be recorded." }, 500);
     }
@@ -286,21 +312,21 @@ Deno.serve(async (request) => {
   try {
     metaResult = await metaResponse.json();
   } catch (error) {
-    console.error("Meta Conversions API returned an invalid response.", error);
+    console.error("Meta Conversions API returned an invalid response.", error instanceof Error ? error.name : "Unknown response error.");
     if (!(await updateEventStatus(metaResponse.ok ? "indeterminate" : "failed"))) {
       return jsonResponse({ error: "Meta's response was invalid and its status could not be recorded." }, 500);
     }
     return jsonResponse({ error: "Meta returned an invalid response for the Purchase event." }, 502);
   }
   if (!metaResponse.ok) {
-    console.error("Meta Conversions API rejected the Purchase event.", metaResult);
+    console.error("Meta Conversions API rejected the Purchase event.", metaResponse.status);
     if (!(await updateEventStatus("failed"))) {
       return jsonResponse({ error: "Meta rejected the Purchase event, but its status could not be recorded." }, 500);
     }
     return jsonResponse({ error: "Meta rejected the Purchase event. Check your Pixel ID and API token." }, 502);
   }
   if (!metaResult || typeof metaResult !== "object") {
-    console.error("Meta Conversions API returned an unexpected response.", metaResult);
+    console.error("Meta Conversions API returned an unexpected response.", metaResponse.status);
     if (!(await updateEventStatus("indeterminate"))) {
       return jsonResponse({ error: "Meta's response was unexpected and its status could not be recorded." }, 500);
     }
@@ -308,7 +334,7 @@ Deno.serve(async (request) => {
   }
   const eventsReceived = (metaResult as Record<string, unknown>).events_received;
   if (eventsReceived !== 1) {
-    console.error("Meta Conversions API did not confirm the Purchase event.", metaResult);
+    console.error("Meta Conversions API did not confirm the Purchase event.", metaResponse.status);
     if (!(await updateEventStatus(eventsReceived === 0 ? "failed" : "indeterminate"))) {
       return jsonResponse({ error: "Meta did not confirm the Purchase event and its status could not be recorded." }, 500);
     }
@@ -318,5 +344,5 @@ Deno.serve(async (request) => {
   if (!(await updateEventStatus("sent"))) {
     return jsonResponse({ error: "Meta accepted the Purchase event, but its status could not be recorded." }, 500);
   }
-  return jsonResponse({ eventsReceived });
+  return jsonResponse({ eventsReceived, eventId: submission.meta_event_id });
 });
