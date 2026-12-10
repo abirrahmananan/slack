@@ -1,6 +1,7 @@
 import { Routes, Route, useLocation } from 'react-router-dom'
 import Navbar from './components/Navbar'
 import Footer from './components/Footer'
+import ContactPopup from './components/ContactPopup'
 import MetaPixelTracker from './components/MetaPixelTracker'
 import Home from './Pages/Home'
 import Wallet from './Pages/Wallet'
@@ -32,6 +33,7 @@ const App = () => {
       <div className={location.pathname === '/admin' ? 'md:ml-64' : ''}>
         <Footer />
       </div>
+      {location.pathname !== '/admin' && <ContactPopup />}
     </CartProvider>
   )
 }
