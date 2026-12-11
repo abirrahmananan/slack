@@ -63,7 +63,7 @@ export const loadOrderSubmissions = async () => {
 
   const { data, error } = await supabase
     .from("order_submissions")
-    .select("*")
+    .select("id,customer_name,phone,address,items,total,status,created_at")
     .eq("status", "pending_review")
     .order("created_at", { ascending: true });
 

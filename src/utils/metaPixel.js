@@ -3,11 +3,24 @@ import { supabase } from "../lib/supabase";
 const META_PIXEL_KEYS = ["meta_pixel_enabled", "meta_pixel_id"];
 const ATTRIBUTION_STORAGE_KEY = "shoulder-slack-meta-attribution";
 const PURCHASE_STORAGE_PREFIX = "shoulder-slack-meta-purchase:";
+const PIXEL_RUNTIME_STATE_KEY = "__shoulderSlackMetaPixelRuntime";
 const EVENT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const initializedPixelIds = new Set();
 const trackedPurchaseIds = new Set();
 let activePixelId = "";
-let lastPageViewKey = "";
+
+const getPixelRuntimeState = () => {
+  if (typeof window === "undefined") {
+    return { initializedPixelIds: new Set(), lastPageViewKey: "" };
+  }
+
+  if (!window[PIXEL_RUNTIME_STATE_KEY]) {
+    window[PIXEL_RUNTIME_STATE_KEY] = {
+      initializedPixelIds: new Set(),
+      lastPageViewKey: "",
+    };
+  }
+  return window[PIXEL_RUNTIME_STATE_KEY];
+};
 
 export const loadPublicMetaPixelSettings = async () => {
   if (!supabase) return { enabled: false, pixelId: "" };
@@ -57,7 +70,7 @@ const ensureMetaPixel = () => {
     script.onerror = () => {
       script.dataset.metaPixelFailed = "true";
       activePixelId = "";
-      lastPageViewKey = "";
+      getPixelRuntimeState().lastPageViewKey = "";
       console.error("Could not load the Meta Pixel script.");
     };
     document.head.appendChild(script);
@@ -78,9 +91,12 @@ export const initializeMetaPixel = (pixelId) => {
   const fbq = ensureMetaPixel();
   if (!fbq) return false;
 
-  if (!initializedPixelIds.has(validPixelId)) {
-    fbq("init", validPixelId);
-    initializedPixelIds.add(validPixelId);
+  const runtimeState = getPixelRuntimeState();
+  if (!runtimeState.initializedPixelIds.has(validPixelId)) {
+    const alreadyQueued = Array.isArray(fbq.queue)
+      && fbq.queue.some((call) => call[0] === "init" && String(call[1]) === validPixelId);
+    if (!alreadyQueued) fbq("init", validPixelId);
+    runtimeState.initializedPixelIds.add(validPixelId);
   }
   activePixelId = validPixelId;
   return true;
@@ -88,7 +104,7 @@ export const initializeMetaPixel = (pixelId) => {
 
 export const disableMetaPixel = () => {
   activePixelId = "";
-  lastPageViewKey = "";
+  getPixelRuntimeState().lastPageViewKey = "";
 };
 
 export const trackMetaPageView = (route = "") => {
@@ -96,10 +112,11 @@ export const trackMetaPageView = (route = "") => {
 
   const routeKey = route || `${window.location.pathname}${window.location.search}${window.location.hash}`;
   const pageViewKey = `${activePixelId}:${routeKey}`;
-  if (pageViewKey === lastPageViewKey) return false;
+  const runtimeState = getPixelRuntimeState();
+  if (pageViewKey === runtimeState.lastPageViewKey) return false;
 
   window.fbq("trackSingle", activePixelId, "PageView");
-  lastPageViewKey = pageViewKey;
+  runtimeState.lastPageViewKey = pageViewKey;
   return true;
 };
 

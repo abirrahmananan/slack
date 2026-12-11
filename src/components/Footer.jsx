@@ -1,5 +1,5 @@
 import React from "react";
-import footerBackground from "../assets/footer.png";
+import footerBackground from "../assets/footer.webp";
 
 const Footer = () => {
   return (

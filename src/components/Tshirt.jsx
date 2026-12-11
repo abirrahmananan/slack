@@ -6,7 +6,7 @@ import { useState } from "react";
 const Tshirt = ({ product }) => {
   const navigate = useNavigate();
   const { addToCart } = useCart();
-  const sizes = ["M", "L", "XL", "XXL"];
+  const sizes = ["S", "M", "L", "XL", "XXL"];
   const [size, setSize] = useState("M");
   const [added, setAdded] = useState(false);
   const addItem = () => {

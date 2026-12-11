@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import ProductMediaCarousel from "../components/ProductMediaCarousel";
 import { useCart } from "../context/useCart";
+import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
 import { getProducts, loadProducts } from "../utils/products";
 
 const SIZES = ["S", "M", "L", "XL", "XXL"];
@@ -89,9 +90,16 @@ const ProductDetail = () => {
                 id="product-quantity"
                 type="number"
                 min="1"
-                max={product.stock || undefined}
+                max={Math.min(MAX_CART_ITEM_QUANTITY, Number(product.stock) || MAX_CART_ITEM_QUANTITY)}
+                step="1"
                 value={quantity}
-                onChange={(event) => setQuantity(Math.max(1, Number(event.target.value) || 1))}
+                onChange={(event) => {
+                  if (event.target.value === "") return;
+                  const requestedQuantity = Number(event.target.value);
+                  if (Number.isInteger(requestedQuantity)) {
+                    setQuantity(Math.min(MAX_CART_ITEM_QUANTITY, Math.max(1, requestedQuantity)));
+                  }
+                }}
                 className="w-20 rounded-lg border border-gray-300 px-3 py-2"
               />
             </div>

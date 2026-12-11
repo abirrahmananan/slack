@@ -1,4 +1,4 @@
-import { createClient } from "npm:@supabase/supabase-js@2.117.2";
+import { withSupabase } from "npm:@supabase/server@1.9.1";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -21,32 +21,15 @@ const sha256 = async (value: string) => {
 const cleanCookieValue = (value: unknown) =>
   typeof value === "string" && value.length <= 512 ? value : undefined;
 
-Deno.serve(async (request) => {
+export default {
+  fetch: withSupabase(
+    { auth: "none", cors: { headers: corsHeaders } },
+    async (request, ctx) => {
   if (request.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
   if (request.method !== "POST") {
     return jsonResponse({ error: "Method not allowed." }, 405);
-  }
-
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  let serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const secretKeysEnvironment = Deno.env.get("SUPABASE_SECRET_KEYS");
-  if (secretKeysEnvironment) {
-    try {
-      const secretKeys: Record<string, unknown> = JSON.parse(secretKeysEnvironment);
-      if (typeof secretKeys.default === "string") serviceRoleKey = secretKeys.default;
-    } catch (error) {
-      console.error(
-        "The Supabase secret-key configuration is invalid.",
-        error instanceof Error ? error.name : "Unknown configuration error.",
-      );
-      return jsonResponse({ error: "Meta CAPI is not configured on the server." }, 500);
-    }
-  }
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error("Meta CAPI is missing its Supabase server credentials.");
-    return jsonResponse({ error: "Meta CAPI is not configured on the server." }, 500);
   }
 
   const contentLength = Number(request.headers.get("content-length") || 0);
@@ -64,6 +47,9 @@ Deno.serve(async (request) => {
   } catch {
     return jsonResponse({ error: "Request body must be valid JSON." }, 400);
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({ error: "Request body must be a JSON object." }, 400);
+  }
 
   if (
     typeof body.submissionId !== "string"
@@ -72,9 +58,7 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "A valid order submission ID is required." }, 400);
   }
 
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  const adminClient = ctx.supabaseAdmin;
   const authorization = request.headers.get("authorization");
   const accessToken = authorization?.replace(/^Bearer\s+/i, "");
   if (!accessToken) return jsonResponse({ error: "Admin authentication is required." }, 401);
@@ -101,7 +85,7 @@ Deno.serve(async (request) => {
   ] = await Promise.all([
     adminClient
       .from("order_submissions")
-      .select("id,meta_event_id,customer_name,phone,status,reviewed_at,fbp,fbc,client_user_agent,event_source_url")
+      .select("id,meta_event_id,customer_name,phone,status,reviewed_at,fbp,fbc,client_user_agent,client_ip_address,event_source_url")
       .eq("id", body.submissionId)
       .maybeSingle(),
     adminClient
@@ -171,6 +155,9 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "The browser user agent is required for a website Purchase event." }, 400);
   }
   userData.client_user_agent = userAgent;
+  if (typeof submission.client_ip_address === "string" && submission.client_ip_address) {
+    userData.client_ip_address = submission.client_ip_address.split("/")[0];
+  }
   const fbp = cleanCookieValue(submission.fbp);
   const fbc = cleanCookieValue(submission.fbc);
   if (fbp) userData.fbp = fbp;
@@ -345,4 +332,6 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "Meta accepted the Purchase event, but its status could not be recorded." }, 500);
   }
   return jsonResponse({ eventsReceived, eventId: submission.meta_event_id });
-});
+    },
+  ),
+};

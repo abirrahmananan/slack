@@ -8,6 +8,11 @@ const TShirt = () => {
   const navigate = useNavigate();
   const { addToCart } = useCart();
   const [products, setProducts] = useState(() => getProducts().filter((product) => product.type === "shirt"));
+  const [activeCategory, setActiveCategory] = useState("All");
+  const categories = [...new Set(products.map((product) => product.category).filter(Boolean))].sort();
+  const visibleProducts = activeCategory === "All"
+    ? products
+    : products.filter((product) => product.category === activeCategory);
 
   useEffect(() => {
     let active = true;
@@ -50,38 +55,31 @@ const TShirt = () => {
               </p>
             </div>
 
-            <button className="w-fit rounded-xl border border-gray-300 px-5 py-3 text-sm font-semibold transition hover:border-black hover:bg-black hover:text-white">
-              View All Products →
-            </button>
           </div>
 
           {/* Categories */}
           <div className="mb-8 flex gap-3 overflow-x-auto pb-2">
-            <button className="whitespace-nowrap rounded-full bg-black px-5 py-2.5 text-sm font-semibold text-white">
-              All
-            </button>
-
-            <button className="whitespace-nowrap rounded-full border bg-white px-5 py-2.5 text-sm font-semibold hover:bg-black hover:text-white">
-              Anime
-            </button>
-
-            <button className="whitespace-nowrap rounded-full border bg-white px-5 py-2.5 text-sm font-semibold hover:bg-black hover:text-white">
-              Streetwear
-            </button>
-
-            <button className="whitespace-nowrap rounded-full border bg-white px-5 py-2.5 text-sm font-semibold hover:bg-black hover:text-white">
-              Oversized
-            </button>
-
-            <button className="whitespace-nowrap rounded-full border bg-white px-5 py-2.5 text-sm font-semibold hover:bg-black hover:text-white">
-              Minimal
-            </button>
+            {["All", ...categories].map((category) => (
+              <button
+                key={category}
+                type="button"
+                onClick={() => setActiveCategory(category)}
+                aria-pressed={activeCategory === category}
+                className={`whitespace-nowrap rounded-full px-5 py-2.5 text-sm font-semibold ${
+                  activeCategory === category
+                    ? "bg-black text-white"
+                    : "border bg-white hover:bg-black hover:text-white"
+                }`}
+              >
+                {category}
+              </button>
+            ))}
           </div>
 
           {/* Product Grid */}
           <div className="grid grid-cols-2 gap-3 sm:gap-6 lg:grid-cols-3 xl:grid-cols-4">
 
-            {products.map((product) => (
+            {visibleProducts.map((product) => (
               <div
                 key={product.id}
                 className="group min-w-0 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm transition duration-300 hover:-translate-y-1 hover:shadow-xl sm:rounded-2xl sm:hover:-translate-y-2 sm:hover:shadow-2xl"
@@ -96,11 +94,6 @@ const TShirt = () => {
                   <span className="absolute left-4 top-4 rounded-full bg-red-600 px-3 py-1.5 text-xs font-bold text-white">
                     {product.discount || "NEW"}
                   </span>
-
-                  {/* Wishlist */}
-                  <button className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/90 text-lg shadow-md transition hover:bg-red-600 hover:text-white">
-                    ♡
-                  </button>
 
                   {/* Quick View */}
                   <div className="absolute bottom-0 left-0 right-0 translate-y-full bg-black/80 p-3 transition duration-300 group-hover:translate-y-0">
@@ -144,18 +137,11 @@ const TShirt = () => {
 
                   {/* Sizes */}
                   <div className="mt-3 flex flex-wrap gap-1.5 sm:mt-4 sm:gap-2">
-                    <span className="rounded-md border px-2 py-1 text-[10px] sm:px-2.5 sm:text-xs">
-                      M
-                    </span>
-                    <span className="rounded-md border px-2 py-1 text-[10px] sm:px-2.5 sm:text-xs">
-                      L
-                    </span>
-                    <span className="rounded-md border px-2 py-1 text-[10px] sm:px-2.5 sm:text-xs">
-                      XL
-                    </span>
-                    <span className="rounded-md border px-2 py-1 text-[10px] sm:px-2.5 sm:text-xs">
-                      XXL
-                    </span>
+                    {["S", "M", "L", "XL", "XXL"].map((size) => (
+                      <span key={size} className="rounded-md border px-2 py-1 text-[10px] sm:px-2.5 sm:text-xs">
+                        {size}
+                      </span>
+                    ))}
                   </div>
 
                   {/* Order */}
@@ -180,6 +166,11 @@ const TShirt = () => {
             ))}
 
           </div>
+          {visibleProducts.length === 0 && (
+            <p className="mt-8 rounded-xl bg-white p-8 text-center text-gray-500">
+              No T-shirts are available in this category yet.
+            </p>
+          )}
         </div>
       </section>
 

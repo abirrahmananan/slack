@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useCart } from "../context/useCart";
+import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
 
 const Cart = () => {
   const navigate = useNavigate();
@@ -44,9 +45,13 @@ const Cart = () => {
                       id={`quantity-${key}`}
                       type="number"
                       min="1"
-                      max={product.stock || undefined}
+                      max={Math.min(MAX_CART_ITEM_QUANTITY, Number(product.stock) || MAX_CART_ITEM_QUANTITY)}
+                      step="1"
                       value={quantity}
-                      onChange={(event) => updateQuantity(key, Math.max(1, Number(event.target.value) || 1))}
+                      onChange={(event) => {
+                        if (event.target.value === "") return;
+                        updateQuantity(key, Number(event.target.value));
+                      }}
                       className="w-16 rounded-md border border-gray-300 px-2 py-1"
                     />
                     <button type="button" onClick={() => removeFromCart(key)} className="text-sm font-semibold text-red-600 hover:text-red-800">

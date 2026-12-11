@@ -1,9 +1,10 @@
 
 import React, { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { submitOrderForReview } from "../utils/orders";
 import { getMetaAttribution } from "../utils/metaPixel";
 import { useCart } from "../context/useCart";
+import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
 
 const CodFrom = () => {
   const location = useLocation();
@@ -11,18 +12,20 @@ const CodFrom = () => {
   const turnstileContainer = useRef(null);
   const turnstileWidgetId = useRef(null);
   const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-  const selectedProduct = location.state?.product || {
-    name: "Premium Oversized T-Shirt",
-    price: 750,
-    image: "https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?w=300",
-    type: "shirt",
-  };
-  const [items, setItems] = useState(() => location.state?.items || [{
-    key: selectedProduct.id || selectedProduct.name,
-    product: selectedProduct,
-    size: location.state?.size || "M",
-    quantity: location.state?.quantity || 1,
-  }]);
+  const selectedProduct = location.state?.product;
+  const [items, setItems] = useState(() => {
+    if (Array.isArray(location.state?.items) && location.state.items.length) {
+      return location.state.items;
+    }
+    return selectedProduct?.id
+      ? [{
+        key: `${selectedProduct.id}-${location.state?.size || ""}`,
+        product: selectedProduct,
+        size: location.state?.size || null,
+        quantity: location.state?.quantity || 1,
+      }]
+      : [];
+  });
   const [orderSuccess, setOrderSuccess] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderError, setOrderError] = useState("");
@@ -92,6 +95,10 @@ const CodFrom = () => {
       turnstileWidgetId.current = null;
     };
   }, [turnstileSiteKey]);
+
+  if (!items.length || items.some((item) => typeof item?.product?.id !== "string")) {
+    return <Navigate to="/cart" replace />;
+  }
 
   const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
   const deliveryCharge = items.length
@@ -308,7 +315,7 @@ const CodFrom = () => {
                       type="button"
                       onClick={() => setItems((currentItems) => currentItems.map((currentItem) =>
                         currentItem.key === item.key
-                          ? { ...currentItem, quantity: currentItem.quantity + 1 }
+                          ? { ...currentItem, quantity: Math.min(MAX_CART_ITEM_QUANTITY, currentItem.quantity + 1) }
                           : currentItem))}
                       aria-label={`${item.product.name} এর পরিমাণ বাড়ান`}
                       className="h-8 w-8 rounded-md border border-gray-300 text-lg hover:bg-gray-100"

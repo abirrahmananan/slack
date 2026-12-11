@@ -1,39 +1,29 @@
-# React + Vite
+# Shoulder Slack storefront
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React storefront for Shoulder Slack, backed by Supabase Auth, Database, Storage, and Edge Functions. It supports product browsing, cash-on-delivery order review, and optional Meta Pixel + Conversions API tracking.
 
-Currently, two official plugins are available:
+## Local development
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and `VITE_TURNSTILE_SITE_KEY`. Restart Vite after changing environment variables.
+2. In the Supabase SQL Editor, run [`supabase/setup.sql`](supabase/setup.sql). It creates the catalog, admin-only order tables and policies, and public product image/video buckets. The script is designed to be re-run safely.
+3. Create and confirm the store administrator in Supabase Auth. Replace `admin@example.com` in [`supabase/grant-admin.sql`](supabase/grant-admin.sql) with that account's email, then run the script.
+4. Add `TURNSTILE_SECRET_KEY` to Supabase Edge Function secrets. Deploy both functions with the Supabase CLI.
+5. Run `npm run dev`, then sign in at `/admin`.
 
-## React Compiler
+The Turnstile site key is public and belongs in the Vite environment. Its secret key must stay in Supabase secrets. Production builds intentionally fail when required public settings are missing or still contain the example placeholders.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Production deployment
 
-## Expanding the Oxlint configuration
+1. Configure the three public Vite variables from `.env.example` in Vercel's production environment. Use the production Supabase project and a Turnstile widget that allows the production domain.
+2. Apply the current `supabase/setup.sql` to the Supabase project, and confirm only intended administrators are listed in `store_admins`.
+3. Set `TURNSTILE_SECRET_KEY` in Supabase secrets. Keep Meta's Conversions API token in the admin-only `meta_pixel_settings` table; never expose server secrets through `VITE_` variables.
+4. Deploy `place-order` and `meta-capi` with `supabase functions deploy`. `place-order` is public but requires server-verified Turnstile; `meta-capi` requires an authenticated admin.
+5. Run `npm ci`, `npm run lint`, `npm test`, `npm run build`, and `npm audit`. Configure Vercel to build with `npm run build` and serve `dist`.
+6. Smoke-test direct navigation to `/product/<id>`, `/cart`, and `/admin`, then submit a test order and review Supabase and Meta logs before announcing launch.
+7. Publish owner-approved privacy, terms, delivery, and returns policies, and replace the footer's placeholder links. Disclose checkout IP collection and Meta sharing; confirm any required tracking consent before enabling Pixel/CAPI.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+## Cash-on-delivery workflow
 
-## Supabase Setup
+Checkout uses Cloudflare Turnstile, a short-lived verification token checked by the `place-order` Edge Function. Both Turnstile keys must belong to the same widget. Never use a `VITE_` prefix for the secret key or Cloudflare's test keys on a live store.
 
-1. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. Restart the Vite server after changing environment variables.
-2. In the Supabase SQL Editor, run [`supabase/setup.sql`](supabase/setup.sql). This creates or updates the product catalog (including optional product video URLs), image bucket, read/write policies, and seeds the current catalog. Re-run this script after pulling schema updates.
-3. Create the admin account in Supabase Authentication and confirm its email address.
-4. In [`supabase/grant-admin.sql`](supabase/grant-admin.sql), replace `admin@example.com` with that account's email, then run the script in the Supabase SQL Editor. The script adds the matching Auth user to `store_admins` and reports an error if the account does not exist.
-5. Sign in to `/admin` with that account's email and password. Admin product changes and image uploads are stored in Supabase; storefront visitors can read published products without signing in.
-
-## COD Order Review
-
-Checkout uses Cloudflare Turnstile, a bot-check widget that issues a short-lived verification token. The `place-order` Edge Function checks that token with Cloudflare before accepting an order. Both keys must belong to the same Turnstile widget.
-
-1. In the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/turnstile), create a Turnstile widget and allow your storefront’s domain (and `localhost` if you need local development). Copy its **site key**.
-2. Set `VITE_TURNSTILE_SITE_KEY=<your-site-key>` in the project-root `.env` for local work. For a hosted storefront, set the same variable in the hosting provider’s environment settings, then rebuild and redeploy the frontend. The site key is public; do not put the secret key here.
-3. In Supabase Dashboard → **Edge Functions** → **Secrets**, add `TURNSTILE_SECRET_KEY` with that widget’s **secret key**. Never use a `VITE_` prefix for this secret. Local Edge Function development also needs this value in `supabase/functions/.env`.
-4. Restart the Vite server after local frontend environment changes. Deploy `place-order` after changing function code; changing a Supabase secret takes effect without a function redeploy.
-5. Run `supabase/setup.sql` in the Supabase SQL Editor, then deploy both functions with `supabase functions deploy place-order` and `supabase functions deploy meta-capi`. The function settings in `supabase/config.toml` allow public checkout submissions but require a valid JWT for Meta CAPI.
-6. COD submissions are checked against the live product catalog and stored in the private admin review queue. Each request gets a stable database-generated Meta event ID. Approving a request rechecks and reserves stock, creates official orders, then sends one Meta CAPI Purchase event using the official order values. Rejected requests never become orders and do not send Purchase. Since approval happens later in the admin workflow, checkout does not fire a browser Purchase event.
-7. Review requests from the new **Order Review** page in `/admin`. Enable Meta Pixel+CAPI in Admin settings to send Purchase events after approval.
-8. The **Orders** page shows a separate table for each local calendar date. Admins can edit or delete an order; product and quantity changes, cancellations, and deletions adjust reserved stock. Editing or deleting an order does not retract a Purchase event already sent to Meta.
-
-Checkout intentionally stays unavailable if either key is missing or Turnstile verification fails. Do not remove this check or use Cloudflare’s test keys on a live store.
+Order submissions are priced and checked against the live catalog on the server, then held in the private admin review queue. Approval rechecks and reserves stock, creates official orders, and may send a Meta Purchase event; rejected requests do not create orders. Since approval happens later, checkout does not send a browser Purchase event. Editing or deleting an order adjusts reserved stock but cannot retract a Purchase event already sent to Meta.

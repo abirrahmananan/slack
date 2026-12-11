@@ -1,4 +1,5 @@
-import { createClient } from "npm:@supabase/supabase-js@2.117.2";
+import { withSupabase } from "npm:@supabase/server@1.9.1";
+import { getClientIpAddress } from "../_shared/client-ip.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -20,7 +21,10 @@ const cleanString = (value: unknown, maxLength: number) =>
 const cleanAttributionValue = (value: unknown) =>
   typeof value === "string" && value.length <= 512 ? value : null;
 
-Deno.serve(async (request) => {
+export default {
+  fetch: withSupabase(
+    { auth: "none", cors: { headers: corsHeaders } },
+    async (request, ctx) => {
   if (request.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -42,6 +46,9 @@ Deno.serve(async (request) => {
     body = JSON.parse(rawBody);
   } catch {
     return jsonResponse({ error: "Request body must be valid JSON." }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({ error: "Request body must be a JSON object." }, 400);
   }
 
   if (typeof body.honeypot === "string" && body.honeypot.trim()) {
@@ -100,24 +107,9 @@ Deno.serve(async (request) => {
     requestedItems.push({ productId: productId.toLowerCase(), quantity: Number(quantity), size });
   }
 
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  let serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const secretKeysEnvironment = Deno.env.get("SUPABASE_SECRET_KEYS");
-  if (secretKeysEnvironment) {
-    try {
-      const secretKeys: Record<string, unknown> = JSON.parse(secretKeysEnvironment);
-      if (typeof secretKeys.default === "string") serviceRoleKey = secretKeys.default;
-    } catch (error) {
-      console.error(
-        "The Supabase secret-key configuration is invalid.",
-        error instanceof Error ? error.name : "Unknown configuration error.",
-      );
-      return jsonResponse({ error: "Secure checkout is not configured on the server." }, 503);
-    }
-  }
   const turnstileSecret = Deno.env.get("TURNSTILE_SECRET_KEY");
-  if (!supabaseUrl || !serviceRoleKey || !turnstileSecret) {
-    console.error("Secure order submission is missing server credentials or Turnstile configuration.");
+  if (!turnstileSecret) {
+    console.error("Secure order submission is missing Turnstile configuration.");
     return jsonResponse({ error: "Secure checkout is not configured. Please contact the store." }, 503);
   }
 
@@ -170,9 +162,7 @@ Deno.serve(async (request) => {
     return jsonResponse({ error: "Checkout must be submitted from the verified store website." }, 400);
   }
 
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  const adminClient = ctx.supabaseAdmin;
   const { data: existingSubmission, error: existingError } = await adminClient
     .from("order_submissions")
     .select("id,phone,status,meta_event_id")
@@ -250,7 +240,7 @@ Deno.serve(async (request) => {
     const unitPrice = Math.round(Number(product.price) * 100) / 100;
     const itemDeliveryCharge = index === 0 ? deliveryCharge : 0;
     const itemTotal = Math.round((unitPrice * item.quantity + itemDeliveryCharge) * 100) / 100;
-    total += itemTotal;
+    total = Math.round((total + itemTotal) * 100) / 100;
     return {
       product_id: product.id,
       product_name: product.name,
@@ -262,6 +252,9 @@ Deno.serve(async (request) => {
       total: itemTotal,
     };
   });
+  if (!Number.isFinite(total) || total <= 0 || total > 99_999_999.99) {
+    return jsonResponse({ error: "The order total is outside the supported range." }, 400);
+  }
 
   const { data: submission, error: insertError } = await adminClient
     .from("order_submissions")
@@ -277,6 +270,7 @@ Deno.serve(async (request) => {
       client_user_agent: cleanAttributionValue(attribution.userAgent)
         || request.headers.get("user-agent")?.slice(0, 512)
         || null,
+      client_ip_address: getClientIpAddress(request.headers.get("x-forwarded-for")),
       event_source_url: eventSourceUrl,
     })
     .select("id,meta_event_id")
@@ -312,4 +306,6 @@ Deno.serve(async (request) => {
     status: "pending_review",
     message: "Order request received for review.",
   }, 201);
-});
+    },
+  ),
+};

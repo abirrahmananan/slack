@@ -615,8 +615,8 @@ const Admin = () => {
       setProductError("Choose a product type and store page.");
       return;
     }
-    if (hasNewVideo && !videoFile.type.startsWith("video/")) {
-      setProductError("Choose a valid video file.");
+    if (hasNewVideo && !["video/mp4", "video/webm", "video/quicktime"].includes(videoFile.type)) {
+      setProductError("Choose an MP4, WebM, or QuickTime video.");
       return;
     }
     if (hasNewVideo && videoFile.size > 6 * 1024 * 1024) {
@@ -1651,7 +1651,7 @@ const Admin = () => {
                     id="product-video"
                     type="file"
                     name="video"
-                    accept="video/*"
+                    accept="video/mp4,video/webm,video/quicktime"
                     className="w-full rounded-xl border p-3"
                   />
                   <p className="mt-2 text-sm text-gray-500">

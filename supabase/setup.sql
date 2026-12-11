@@ -73,6 +73,7 @@ create table if not exists public.order_submissions (
   fbp text,
   fbc text,
   client_user_agent text,
+  client_ip_address inet,
   event_source_url text,
   reviewed_by uuid references auth.users(id),
   reviewed_at timestamptz,
@@ -88,6 +89,8 @@ create table if not exists public.meta_capi_events (
 
 alter table public.order_submissions
   add column if not exists meta_event_id uuid;
+alter table public.order_submissions
+  add column if not exists client_ip_address inet;
 update public.order_submissions
   set meta_event_id = gen_random_uuid()
   where meta_event_id is null;
@@ -570,6 +573,19 @@ insert into storage.buckets (id, name, public)
 values ('product-images', 'product-images', true)
 on conflict (id) do update set public = excluded.public;
 
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'product-videos',
+  'product-videos',
+  true,
+  6291456,
+  array['video/mp4', 'video/webm', 'video/quicktime']
+)
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
 drop policy if exists "Product images are publicly readable" on storage.objects;
 create policy "Product images are publicly readable"
   on storage.objects for select
@@ -604,6 +620,43 @@ create policy "Store admins can delete product images"
   to authenticated
   using (
     bucket_id = 'product-images'
+    and exists (select 1 from public.store_admins where user_id = auth.uid())
+  );
+
+drop policy if exists "Product videos are publicly readable" on storage.objects;
+create policy "Product videos are publicly readable"
+  on storage.objects for select
+  to anon, authenticated
+  using (bucket_id = 'product-videos');
+
+drop policy if exists "Store admins can upload product videos" on storage.objects;
+create policy "Store admins can upload product videos"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'product-videos'
+    and exists (select 1 from public.store_admins where user_id = auth.uid())
+  );
+
+drop policy if exists "Store admins can update product videos" on storage.objects;
+create policy "Store admins can update product videos"
+  on storage.objects for update
+  to authenticated
+  using (
+    bucket_id = 'product-videos'
+    and exists (select 1 from public.store_admins where user_id = auth.uid())
+  )
+  with check (
+    bucket_id = 'product-videos'
+    and exists (select 1 from public.store_admins where user_id = auth.uid())
+  );
+
+drop policy if exists "Store admins can delete product videos" on storage.objects;
+create policy "Store admins can delete product videos"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'product-videos'
     and exists (select 1 from public.store_admins where user_id = auth.uid())
   );
 

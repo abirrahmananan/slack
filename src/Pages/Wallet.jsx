@@ -59,11 +59,6 @@ const Wallet = () => {
                 SALE
               </div>
 
-              {/* Wishlist */}
-              <button className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white text-xl shadow-md transition hover:bg-red-600 hover:text-white">
-                ♡
-              </button>
-
             </div>
 
             {/* Content */}

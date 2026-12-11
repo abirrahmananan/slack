@@ -7,37 +7,30 @@ import { getHeroImages, loadHeroImages } from "../utils/siteSettings";
 
 const PRODUCTS_PER_PAGE = 6;
 
-const featuredProduct = {
-  name: "Premium Oversized T-Shirt",
-  price: 750,
-  image: "https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?w=600",
-  type: "shirt",
-};
-
 const heroSlides = [
   {
     image: "https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=2000&q=85",
     alt: "Premium white T-shirt",
     eyebrow: "Premium Collection",
-    // title: "Style That Speaks For You.",
+    title: "Style That Speaks For You.",
   },
   {
     image: "https://images.unsplash.com/photo-1529139574466-a303027c1d8b?auto=format&fit=crop&w=2000&q=85",
     alt: "Contemporary streetwear look",
     eyebrow: "Everyday Essentials",
-    // title: "Make Every Day Your Own.",
+    title: "Make Every Day Your Own.",
   },
   {
     image: "https://images.unsplash.com/photo-1551488831-00ddcb6c6bd3?auto=format&fit=crop&w=2000&q=85",
     alt: "A curated collection of clothing",
     eyebrow: "Made To Move",
-    // title: "Find Your New Favorite.",
+    title: "Find Your New Favorite.",
   },
   {
     image: "https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=2000&q=85",
     alt: "Modern apparel from the collection",
     eyebrow: "Shoulder Slack",
-    // title: "Wear What Moves You.",
+    title: "Wear What Moves You.",
   },
 ];
 
@@ -131,11 +124,10 @@ const Home = () => {
 
         <div className="absolute bottom-2 left-0 right-0 z-10 mx-auto max-w-7xl px-5 sm:bottom-6 sm:px-6">
           <Link
-            to="/cod-from"
-            state={{ product: featuredProduct }}
+            to="/tshirt"
             className="inline-block rounded-lg bg-red-600 px-7 py-3 font-semibold transition hover:bg-red-700"
           >
-            Shop Now
+            Shop T-Shirts
           </Link>
         </div>
 
