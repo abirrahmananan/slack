@@ -1,4 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { parseMessengerEvents } from "./events.js";
+import { createMessengerSupabaseClient } from "./supabase.js";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -54,12 +56,12 @@ const readRawBody = async (request) => {
   return Buffer.concat(chunks);
 };
 
-const verifyWebhook = (request, response) => {
+const verifyWebhook = (request, response, env) => {
   const url = new URL(request.url || "/", "http://localhost");
   const mode = url.searchParams.get("hub.mode");
   const verifyToken = url.searchParams.get("hub.verify_token");
   const challenge = url.searchParams.get("hub.challenge");
-  const expectedToken = process.env.META_VERIFY_TOKEN;
+  const expectedToken = env.META_VERIFY_TOKEN;
 
   if (
     mode !== "subscribe"
@@ -74,14 +76,14 @@ const verifyWebhook = (request, response) => {
   return sendText(response, 200, challenge);
 };
 
-const receiveWebhook = async (request, response) => {
+const receiveWebhook = async (request, response, env, createSupabaseClient) => {
   const signature = request.headers?.["x-hub-signature-256"];
   const signatureMatch = typeof signature === "string"
     ? /^sha256=([a-f0-9]{64})$/i.exec(signature)
     : null;
   if (!signatureMatch) return sendText(response, 401, "Unauthorized");
 
-  const appSecret = process.env.META_APP_SECRET;
+  const appSecret = env.META_APP_SECRET;
   if (!appSecret) return sendText(response, 500, "Webhook is not configured");
 
   let rawBody;
@@ -107,17 +109,69 @@ const receiveWebhook = async (request, response) => {
     return sendText(response, 400, "Invalid JSON payload");
   }
 
-  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.object !== "page") {
+  if (
+    !payload
+    || typeof payload !== "object"
+    || Array.isArray(payload)
+    || payload.object !== "page"
+    || !Array.isArray(payload.entry)
+  ) {
     return sendText(response, 400, "Unsupported webhook object");
+  }
+
+  const pageId = env.META_PAGE_ID;
+  if (!pageId) return sendText(response, 500, "Webhook is not configured");
+
+  let events;
+  try {
+    events = parseMessengerEvents(payload, pageId);
+  } catch {
+    return sendText(response, 400, "Invalid webhook payload");
+  }
+
+  if (events.length === 0) return sendText(response, 200, "EVENT_RECEIVED");
+
+  try {
+    const supabase = createSupabaseClient(env);
+    for (const event of events) {
+      const { data, error } = await supabase.rpc("record_messenger_incoming_message", {
+        p_messenger_psid: event.messengerPsid,
+        p_meta_message_id: event.metaMessageId,
+        p_message_text: event.messageText,
+        p_created_at: event.createdAt,
+      });
+
+      if (error) {
+        console.error("Could not persist Messenger webhook event.", error.code || "Unknown database error.");
+        return sendText(response, 500, "Could not process webhook event");
+      }
+      if (typeof data !== "boolean") {
+        console.error("Could not persist Messenger webhook event.", "Unexpected database response.");
+        return sendText(response, 500, "Could not process webhook event");
+      }
+    }
+  } catch (error) {
+    console.error(
+      "Could not persist Messenger webhook event.",
+      error?.code || "Server configuration or database error.",
+    );
+    return sendText(response, 500, "Could not process webhook event");
   }
 
   return sendText(response, 200, "EVENT_RECEIVED");
 };
 
-export default async function handler(request, response) {
-  if (request.method === "GET") return verifyWebhook(request, response);
-  if (request.method === "POST") return receiveWebhook(request, response);
+export const createMessengerWebhookHandler = ({
+  env = process.env,
+  createSupabaseClient = createMessengerSupabaseClient,
+} = {}) => async function handler(request, response) {
+  if (request.method === "GET") return verifyWebhook(request, response, env);
+  if (request.method === "POST") {
+    return receiveWebhook(request, response, env, createSupabaseClient);
+  }
 
   response.setHeader("Allow", "GET, POST");
   return sendText(response, 405, "Method Not Allowed");
-}
+};
+
+export default createMessengerWebhookHandler();

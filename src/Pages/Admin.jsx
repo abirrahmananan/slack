@@ -113,6 +113,25 @@ const Admin = () => {
   const [metaPixelNotice, setMetaPixelNotice] = useState("");
   const [hasLoadedMetaPixelSettings, setHasLoadedMetaPixelSettings] = useState(false);
   const [isSavingMetaPixel, setIsSavingMetaPixel] = useState(false);
+  const [aiAgentTab, setAiAgentTab] = useState("Overview");
+  const [aiAgentSettings, setAiAgentSettings] = useState({
+    enabled: false,
+    automatic_replies: false,
+  });
+  const [aiAgentStats, setAiAgentStats] = useState({
+    conversations: 0,
+    customers: 0,
+    incomingMessages: 0,
+    outgoingMessages: 0,
+    pendingHandoffs: 0,
+    pendingLearning: 0,
+  });
+  const [aiRecentActivity, setAiRecentActivity] = useState([]);
+  const [aiAgentError, setAiAgentError] = useState("");
+  const [aiAgentNotice, setAiAgentNotice] = useState("");
+  const [hasLoadedAiAgent, setHasLoadedAiAgent] = useState(false);
+  const [hasLoadedAiAgentData, setHasLoadedAiAgentData] = useState(false);
+  const [isSavingAiAgent, setIsSavingAiAgent] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -156,6 +175,78 @@ const Admin = () => {
         if (active) setHasLoadedMetaPixelSettings(true);
       });
 
+    return () => {
+      active = false;
+    };
+  }, [activeMenu, isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated || activeMenu !== "AI Sales Agent" || !supabase) return undefined;
+
+    let active = true;
+
+    const loadAiAgentDashboard = async () => {
+      setAiAgentError("");
+      setHasLoadedAiAgent(false);
+      setHasLoadedAiAgentData(false);
+      setAiAgentStats({
+        conversations: 0,
+        customers: 0,
+        incomingMessages: 0,
+        outgoingMessages: 0,
+        pendingHandoffs: 0,
+        pendingLearning: 0,
+      });
+      setAiAgentSettings({ enabled: false, automatic_replies: false });
+      setAiRecentActivity([]);
+      try {
+        const [
+          conversations,
+          customers,
+          incomingMessages,
+          outgoingMessages,
+          pendingHandoffs,
+          pendingLearning,
+          settings,
+          activity,
+        ] = await Promise.all([
+          supabase.from("messenger_conversations").select("id", { count: "exact", head: true }),
+          supabase.from("messenger_customers").select("id", { count: "exact", head: true }),
+          supabase.from("messenger_messages").select("id", { count: "exact", head: true }).eq("direction", "incoming"),
+          supabase.from("messenger_messages").select("id", { count: "exact", head: true }).eq("direction", "outgoing"),
+          supabase.from("messenger_conversations").select("id", { count: "exact", head: true }).eq("handoff_status", "human"),
+          supabase.from("ai_learning_candidates").select("id", { count: "exact", head: true }).eq("status", "pending"),
+          supabase.from("ai_agent_settings").select("enabled,automatic_replies").eq("id", 1).maybeSingle(),
+          supabase.from("ai_activity_logs").select("id,event_type,message,created_at").order("created_at", { ascending: false }).limit(6),
+        ]);
+
+        const results = [conversations, customers, incomingMessages, outgoingMessages, pendingHandoffs, pendingLearning, settings, activity];
+        const failed = results.find((result) => result.error);
+        if (failed?.error) throw failed.error;
+        if (!active) return;
+
+        setAiAgentStats({
+          conversations: conversations.count || 0,
+          customers: customers.count || 0,
+          incomingMessages: incomingMessages.count || 0,
+          outgoingMessages: outgoingMessages.count || 0,
+          pendingHandoffs: pendingHandoffs.count || 0,
+          pendingLearning: pendingLearning.count || 0,
+        });
+        setAiAgentSettings({
+          enabled: settings.data?.enabled || false,
+          automatic_replies: settings.data?.automatic_replies || false,
+        });
+        setAiRecentActivity(activity.data || []);
+        setHasLoadedAiAgentData(true);
+      } catch (error) {
+        if (active) setAiAgentError(`Could not load AI Sales Agent data: ${error.message}`);
+      } finally {
+        if (active) setHasLoadedAiAgent(true);
+      }
+    };
+
+    void loadAiAgentDashboard();
     return () => {
       active = false;
     };
@@ -855,6 +946,44 @@ const Admin = () => {
     }
   };
 
+  const handleSaveAiAgentSetting = async (field, value) => {
+    if (field !== "enabled" && field !== "automatic_replies") {
+      setAiAgentError("Unsupported AI setting. Only enabled and automatic_replies can be updated.");
+      return;
+    }
+    if (typeof value !== "boolean") {
+      setAiAgentError("AI setting values must be boolean.");
+      return;
+    }
+    if (!isAuthenticated) {
+      setAiAgentError("Sign in as an authorized administrator to update AI settings.");
+      return;
+    }
+    if (!supabase) {
+      setAiAgentError("Supabase is not configured. AI agent settings cannot be saved.");
+      return;
+    }
+
+    setAiAgentError("");
+    setAiAgentNotice("");
+    setIsSavingAiAgent(true);
+    try {
+      const nextSettings = { ...aiAgentSettings, [field]: value };
+      const { error } = await supabase
+        .from("ai_agent_settings")
+        .upsert({ id: 1, ...nextSettings, updated_at: new Date().toISOString() });
+      if (error) throw error;
+      setAiAgentSettings(nextSettings);
+      setAiAgentNotice(field === "enabled"
+        ? `AI Agent setting ${value ? "enabled" : "disabled"}. Backend integration is pending; this does not activate a bot.`
+        : `Automatic Replies setting ${value ? "enabled" : "disabled"}. Backend integration is pending; no automatic replies are sent.`);
+    } catch (error) {
+      setAiAgentError(`Could not save AI Sales Agent settings: ${error.message}`);
+    } finally {
+      setIsSavingAiAgent(false);
+    }
+  };
+
   const handleSaveMetaPixel = async (event) => {
     event.preventDefault();
     const pixelId = metaPixelSettings.pixelId.trim();
@@ -979,6 +1108,7 @@ const Admin = () => {
     { name: "Navbar", icon: "↔️" },
     { name: "Settings", icon: "⚙️" },
     { name: "Meta Pixel+CAPI", icon: "📈" },
+    { name: "AI Sales Agent", icon: "🤖" },
   ];
 
   if (!authChecked) {
@@ -2172,6 +2302,239 @@ const Admin = () => {
                 </form>
               )}
             </div>
+          </div>
+        )}
+
+        {activeMenu === "AI Sales Agent" && (
+          <div className="p-4 md:p-6 xl:p-8">
+            <div className="mb-6 flex items-center gap-4">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-red-600 text-2xl text-white shadow-sm">
+                🤖
+              </div>
+              <div>
+                <h2 className="text-2xl font-bold text-gray-900 md:text-3xl">AI Sales Agent</h2>
+                <p className="mt-1 text-sm text-gray-500">
+                  Manage your Messenger AI assistant, customer conversations, learning, and automation.
+                </p>
+              </div>
+            </div>
+
+            {!supabase ? (
+              <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
+                Supabase is not configured. AI Sales Agent data cannot be loaded.
+              </p>
+            ) : !isAuthenticated ? (
+              <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
+                Sign in as an authorized administrator to load AI Sales Agent data.
+              </p>
+            ) : !hasLoadedAiAgent ? (
+              <div className="rounded-2xl bg-white p-6 text-sm text-gray-500 shadow-sm">Loading AI Sales Agent data...</div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+                  {[
+                    { label: "AI Agent Status", value: "Backend Pending", icon: "▶", color: "text-amber-500", bg: "bg-amber-100" },
+                    { label: "Total Conversations", value: hasLoadedAiAgentData ? aiAgentStats.conversations.toLocaleString() : "—", icon: "💬", color: "text-indigo-500", bg: "bg-indigo-100" },
+                    { label: "Total Customers", value: hasLoadedAiAgentData ? aiAgentStats.customers.toLocaleString() : "—", icon: "👥", color: "text-blue-500", bg: "bg-blue-100" },
+                    { label: "Incoming Messages", value: hasLoadedAiAgentData ? aiAgentStats.incomingMessages.toLocaleString() : "—", icon: "📧", color: "text-sky-500", bg: "bg-sky-100" },
+                    { label: "AI Replies", value: hasLoadedAiAgentData ? aiAgentStats.outgoingMessages.toLocaleString() : "—", icon: "↩", color: "text-violet-500", bg: "bg-violet-100" },
+                    { label: "Pending Handoffs", value: hasLoadedAiAgentData ? aiAgentStats.pendingHandoffs.toLocaleString() : "—", icon: "🤝", color: "text-red-500", bg: "bg-red-100" },
+                    { label: "Learning Approvals", value: hasLoadedAiAgentData ? aiAgentStats.pendingLearning.toLocaleString() : "—", icon: "🎓", color: "text-green-500", bg: "bg-green-100" },
+                  ].map((card) => (
+                    <div key={card.label} className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+                      <div className={`mb-3 flex h-9 w-9 items-center justify-center rounded-full ${card.bg} ${card.color}`}>
+                        <span className="text-base">{card.icon}</span>
+                      </div>
+                      <p className="text-sm text-gray-500">{card.label}</p>
+                      <p className="mt-1 text-2xl font-bold text-gray-900">{card.value}</p>
+                      {card.label === "AI Agent Status" && (
+                        <span className="mt-2 inline-flex items-center rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                          Backend integration pending
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-6 overflow-x-auto rounded-xl border border-gray-100 bg-white p-1.5 shadow-sm">
+                  <div className="flex min-w-max items-center gap-1">
+                    {[
+                      ["Overview", "⌂", false],
+                      ["Conversations", "💬", true],
+                      ["Customer Memory", "👥", true],
+                      ["AI Learning Center", "💡", true],
+                      ["AI Settings", "⚙", true],
+                      ["Order Requests", "🛒", true],
+                      ["Activity Logs", "☷", true],
+                    ].map(([tab, icon, comingSoon]) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setAiAgentTab(tab)}
+                        className={`flex items-center gap-2 rounded-lg px-4 py-3 text-sm font-semibold transition ${
+                          aiAgentTab === tab
+                            ? "bg-red-600 text-white"
+                            : "text-gray-700 hover:bg-gray-100"
+                        }`}
+                      >
+                        <span>{icon}</span>
+                        {tab}
+                        {comingSoon && (
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] ${
+                            aiAgentTab === tab ? "bg-white/20 text-white" : "bg-gray-100 text-gray-500"
+                          }`}>
+                            Coming Soon
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {aiAgentError && (
+                  <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                    {aiAgentError}
+                  </p>
+                )}
+                {aiAgentNotice && (
+                  <p role="status" className="mt-4 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
+                    {aiAgentNotice}
+                  </p>
+                )}
+
+                {aiAgentTab === "Overview" && (
+                  <div className="mt-6 grid gap-5 lg:grid-cols-[1.55fr_1fr]">
+                    <div className="grid gap-5 sm:grid-cols-2">
+                      <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm sm:col-span-2">
+                        <h3 className="flex items-center gap-2 font-bold text-gray-900">
+                          <span className="text-red-600">⌁</span>
+                          AI Agent Overview
+                        </h3>
+                        <div className="mt-4 flex items-center justify-between gap-4 rounded-xl bg-amber-50 px-4 py-4">
+                          <div className="flex items-center gap-3">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-500 text-white">!</span>
+                            <div>
+                              <p className="font-semibold text-gray-900">Backend integration pending</p>
+                              <p className="mt-1 text-sm text-gray-600">
+                                Settings are saved as preferences only. The AI bot and automatic replies are not active until the Messenger webhook is implemented and tested.
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isSavingAiAgent}
+                            onClick={() => handleSaveAiAgentSetting("enabled", !aiAgentSettings.enabled)}
+                            className="shrink-0 rounded-full bg-gray-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-black disabled:opacity-60"
+                          >
+                            Turn {aiAgentSettings.enabled ? "off" : "on"} setting
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+                        <div className="flex items-center justify-between">
+                          <h3 className="font-bold text-gray-900">Recent Activity</h3>
+                        </div>
+                        <div className="mt-4 space-y-3">
+                          {aiRecentActivity.length === 0 ? (
+                            <p className="rounded-lg bg-gray-50 px-3 py-4 text-sm text-gray-500">
+                              {hasLoadedAiAgentData ? "No Messenger activity recorded yet." : "Activity data is unavailable."}
+                            </p>
+                          ) : aiRecentActivity.map((activity) => (
+                            <div key={activity.id} className="flex items-start gap-3 border-b border-gray-100 pb-3 last:border-0">
+                              <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-red-500" />
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-medium text-gray-800">{activity.message || activity.event_type}</p>
+                                <p className="mt-1 text-xs text-gray-400">
+                                  {activity.created_at ? formatOrderDate(activity.created_at) : "Just now"}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <button type="button" onClick={() => setAiAgentTab("Activity Logs")} className="mt-4 text-sm font-semibold text-gray-700 hover:text-red-600">
+                          View All Activity →
+                        </button>
+                      </div>
+
+                      <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+                        <div className="flex items-center justify-between">
+                          <h3 className="font-bold text-gray-900">Messenger Connection</h3>
+                          <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Webhook Setup Pending</span>
+                        </div>
+                        <div className="mt-5 flex items-center gap-4">
+                          <div>
+                            <p className="font-semibold text-gray-900">Messenger webhook connection has not been verified.</p>
+                            <p className="mt-1 text-sm text-gray-500">No live connection check is available yet.</p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm sm:col-span-2">
+                        <h3 className="font-bold text-gray-900">Quick Actions</h3>
+                        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                          {[
+                            ["Conversations", "💬", "Conversations"],
+                            ["Knowledge Base", "📖", "AI Learning Center"],
+                            ["AI Settings", "⚙", "AI Settings"],
+                            ["Order Requests", "🛒", "Order Requests"],
+                            ["Activity Logs", "📊", "Activity Logs"],
+                            ["Customer Memory", "👥", "Customer Memory"],
+                          ].map(([label, icon, tab]) => (
+                            <button
+                              key={label}
+                              type="button"
+                              onClick={() => setAiAgentTab(tab)}
+                              className="flex min-h-20 flex-col items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-center text-sm font-semibold text-gray-800 transition hover:border-red-300 hover:bg-red-50"
+                            >
+                              <span className="text-xl">{icon}</span>
+                              {label}
+                              <span className="text-xs font-medium text-gray-500">Coming Soon</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+                      <h3 className="font-bold text-gray-900">Settings (not active)</h3>
+                      <p className="mt-2 text-sm text-amber-800">
+                        Backend integration pending. These toggles save preferences only and do not start an AI bot or send Messenger replies.
+                      </p>
+                      <div className="mt-4 space-y-3">
+                        {[
+                          ["AI Agent setting", "enabled"],
+                          ["Automatic Replies setting", "automatic_replies"],
+                        ].map(([label, field]) => (
+                          <label key={field} className="flex items-center justify-between rounded-xl border border-gray-200 px-4 py-3">
+                            <span className="text-sm font-semibold text-gray-800">{label}</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(aiAgentSettings[field])}
+                              disabled={isSavingAiAgent}
+                              onChange={(event) => handleSaveAiAgentSetting(field, event.target.checked)}
+                              className="h-5 w-5 accent-red-600"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {aiAgentTab !== "Overview" && (
+                  <div className="mt-6 rounded-2xl border border-gray-100 bg-white p-6 shadow-sm">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h3 className="text-xl font-bold text-gray-900">{aiAgentTab}</h3>
+                      <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Coming Soon</span>
+                    </div>
+                    <p className="mt-2 text-sm text-gray-500">
+                      This section is not integrated yet. Messenger backend integration and the features for this section are pending.
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
 

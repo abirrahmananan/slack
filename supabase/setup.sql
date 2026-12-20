@@ -678,4 +678,285 @@ from (values
 ) as seed(name, description, type, category, price, old_price, discount, image, stock)
 where not exists (select 1 from public.products);
 
+-- AI Sales Agent foundation
+create table if not exists public.messenger_customers (
+  id uuid primary key default gen_random_uuid(),
+  messenger_psid text not null unique,
+  name text,
+  phone text,
+  profile_picture_url text,
+  first_interacted_at timestamptz not null default now(),
+  last_interacted_at timestamptz not null default now()
+);
+
+create table if not exists public.messenger_conversations (
+  id uuid primary key default gen_random_uuid(),
+  customer_id uuid not null references public.messenger_customers(id) on delete cascade,
+  handoff_status text not null default 'ai'
+    check (handoff_status in ('ai', 'human')),
+  unread_count integer not null default 0 check (unread_count >= 0),
+  summary text,
+  last_message text,
+  last_interacted_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  unique (customer_id)
+);
+
+create table if not exists public.messenger_messages (
+  id uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null references public.messenger_conversations(id) on delete cascade,
+  customer_id uuid references public.messenger_customers(id) on delete set null,
+  meta_message_id text unique,
+  direction text not null check (direction in ('incoming', 'outgoing')),
+  sender_type text not null check (sender_type in ('customer', 'ai', 'admin')),
+  message_text text not null,
+  delivery_status text not null default 'received',
+  created_at timestamptz not null default now()
+);
+
+do $$
+begin
+  if not exists (
+    select 1
+      from pg_constraint
+      where conname = 'messenger_messages_delivery_status_check'
+        and conrelid = 'public.messenger_messages'::regclass
+  ) then
+    alter table public.messenger_messages
+      add constraint messenger_messages_delivery_status_check
+      check (delivery_status in ('received', 'sent', 'delivered', 'failed'));
+  end if;
+end;
+$$;
+
+create table if not exists public.ai_knowledge_base (
+  id uuid primary key default gen_random_uuid(),
+  category text not null default 'General',
+  question text not null,
+  answer text not null,
+  approved_by uuid references auth.users(id),
+  approved_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.ai_learning_candidates (
+  id uuid primary key default gen_random_uuid(),
+  category text not null default 'General',
+  suggested_question text not null,
+  suggested_answer text not null,
+  source_conversation_ids uuid[] not null default '{}',
+  status text not null default 'pending'
+    check (status in ('pending', 'approved', 'rejected')),
+  reviewed_by uuid references auth.users(id),
+  reviewed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.ai_agent_settings (
+  id smallint primary key default 1 check (id = 1),
+  enabled boolean not null default false,
+  automatic_replies boolean not null default false,
+  automatic_analysis boolean not null default false,
+  response_language text not null default 'automatic',
+  response_tone text not null default 'friendly',
+  handoff_enabled boolean not null default true,
+  context_limit integer not null default 12 check (context_limit between 1 and 50),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.ai_agent_settings
+  alter column automatic_analysis set default false;
+
+create table if not exists public.ai_activity_logs (
+  id uuid primary key default gen_random_uuid(),
+  event_type text not null,
+  message text not null,
+  conversation_id uuid references public.messenger_conversations(id) on delete set null,
+  customer_id uuid references public.messenger_customers(id) on delete set null,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+insert into public.ai_agent_settings (id)
+values (1)
+on conflict (id) do nothing;
+
+create index if not exists messenger_messages_conversation_created_idx
+  on public.messenger_messages(conversation_id, created_at desc);
+create index if not exists messenger_messages_direction_created_idx
+  on public.messenger_messages(direction, created_at desc);
+create index if not exists messenger_conversations_handoff_idx
+  on public.messenger_conversations(handoff_status, last_interacted_at desc);
+create index if not exists ai_learning_candidates_status_idx
+  on public.ai_learning_candidates(status, created_at desc);
+create index if not exists ai_activity_logs_created_idx
+  on public.ai_activity_logs(created_at desc);
+
+alter table public.messenger_customers enable row level security;
+alter table public.messenger_conversations enable row level security;
+alter table public.messenger_messages enable row level security;
+alter table public.ai_knowledge_base enable row level security;
+alter table public.ai_learning_candidates enable row level security;
+alter table public.ai_agent_settings enable row level security;
+alter table public.ai_activity_logs enable row level security;
+
+revoke all on public.messenger_customers from public, anon;
+revoke all on public.messenger_conversations from public, anon;
+revoke all on public.messenger_messages from public, anon;
+revoke all on public.ai_knowledge_base from public, anon;
+revoke all on public.ai_learning_candidates from public, anon;
+revoke all on public.ai_agent_settings from public, anon;
+revoke all on public.ai_activity_logs from public, anon;
+grant select, insert, update, delete on public.messenger_customers to authenticated;
+grant select, insert, update, delete on public.messenger_conversations to authenticated;
+grant select, insert, update, delete on public.messenger_messages to authenticated;
+grant select, insert, update, delete on public.ai_knowledge_base to authenticated;
+grant select, insert, update, delete on public.ai_learning_candidates to authenticated;
+grant select, insert, update, delete on public.ai_agent_settings to authenticated;
+grant select, insert, update, delete on public.ai_activity_logs to authenticated;
+
+do $$
+declare
+  table_name text;
+begin
+  foreach table_name in array array[
+    'messenger_customers',
+    'messenger_conversations',
+    'messenger_messages',
+    'ai_knowledge_base',
+    'ai_learning_candidates',
+    'ai_agent_settings',
+    'ai_activity_logs'
+  ]
+  loop
+    execute format(
+      'drop policy if exists %I on public.%I',
+      'Store admins can manage ' || table_name,
+      table_name
+    );
+    execute format(
+      'create policy %I on public.%I for all to authenticated using (exists (select 1 from public.store_admins where user_id = (select auth.uid()))) with check (exists (select 1 from public.store_admins where user_id = (select auth.uid())))',
+      'Store admins can manage ' || table_name,
+      table_name
+    );
+  end loop;
+end;
+$$;
+
+create or replace function public.record_messenger_incoming_message(
+  p_messenger_psid text,
+  p_meta_message_id text,
+  p_message_text text,
+  p_created_at timestamptz
+)
+returns boolean
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_customer_id uuid;
+  v_conversation_id uuid;
+  v_inserted_message_id uuid;
+begin
+  if p_messenger_psid is null
+    or length(trim(p_messenger_psid)) = 0
+    or length(p_messenger_psid) > 255
+    or p_meta_message_id is null
+    or length(trim(p_meta_message_id)) = 0
+    or length(p_meta_message_id) > 512
+    or p_message_text is null
+    or length(trim(p_message_text)) = 0
+    or length(p_message_text) > 20000
+    or p_created_at is null then
+    raise exception 'Invalid Messenger message data.';
+  end if;
+
+  insert into public.messenger_customers as existing_customer (
+    messenger_psid,
+    first_interacted_at,
+    last_interacted_at
+  )
+  values (
+    p_messenger_psid,
+    p_created_at,
+    p_created_at
+  )
+  on conflict (messenger_psid) do update
+    set last_interacted_at = greatest(existing_customer.last_interacted_at, excluded.last_interacted_at)
+  returning id into v_customer_id;
+
+  insert into public.messenger_conversations as existing_conversation (
+    customer_id,
+    last_interacted_at
+  )
+  values (
+    v_customer_id,
+    p_created_at
+  )
+  on conflict (customer_id) do update
+    set last_interacted_at = greatest(existing_conversation.last_interacted_at, excluded.last_interacted_at)
+  returning id into v_conversation_id;
+
+  insert into public.messenger_messages (
+    conversation_id,
+    customer_id,
+    meta_message_id,
+    direction,
+    sender_type,
+    message_text,
+    delivery_status,
+    created_at
+  )
+  values (
+    v_conversation_id,
+    v_customer_id,
+    p_meta_message_id,
+    'incoming',
+    'customer',
+    p_message_text,
+    'received',
+    p_created_at
+  )
+  on conflict (meta_message_id) do nothing
+  returning id into v_inserted_message_id;
+
+  if v_inserted_message_id is null then
+    return false;
+  end if;
+
+  update public.messenger_conversations
+    set unread_count = unread_count + 1,
+        last_message = case
+          when p_created_at >= last_interacted_at then left(p_message_text, 500)
+          else last_message
+        end,
+        last_interacted_at = greatest(last_interacted_at, p_created_at)
+    where id = v_conversation_id;
+
+  insert into public.ai_activity_logs (
+    event_type,
+    message,
+    conversation_id,
+    customer_id,
+    created_at
+  )
+  values (
+    'message_received',
+    'Received a Messenger message.',
+    v_conversation_id,
+    v_customer_id,
+    p_created_at
+  );
+
+  return true;
+end;
+$$;
+
+revoke all on function public.record_messenger_incoming_message(text, text, text, timestamptz)
+  from public, anon, authenticated;
+grant execute on function public.record_messenger_incoming_message(text, text, text, timestamptz)
+  to service_role;
+
 notify pgrst, 'reload schema';

@@ -22,6 +22,12 @@ The Turnstile site key is public and belongs in the Vite environment. Its secret
 6. Smoke-test direct navigation to `/product/<id>`, `/cart`, and `/admin`, then submit a test order and review Supabase and Meta logs before announcing launch.
 7. Publish owner-approved privacy, terms, delivery, and returns policies, and replace the footer's placeholder links. Disclose checkout IP collection and Meta sharing; confirm any required tracking consent before enabling Pixel/CAPI.
 
+## Messenger webhook
+
+The Vercel endpoint at `/api/messenger/webhook` verifies Meta's challenge and signed Page events, then records supported incoming text messages. Apply the updated `supabase/setup.sql` to add its transaction-safe persistence function; no new tables or RLS policy changes are needed.
+
+Configure these as server-side Vercel environment variables: `META_VERIFY_TOKEN`, `META_APP_SECRET`, `META_PAGE_ID`, `SUPABASE_URL`, and `SUPABASE_SECRET_KEY`. `SUPABASE_SERVICE_ROLE_KEY` is accepted only as a backward-compatible fallback. Never use a `VITE_` prefix for these values. This phase does not send replies and does not require `META_PAGE_ACCESS_TOKEN`.
+
 ## Cash-on-delivery workflow
 
 Checkout uses Cloudflare Turnstile, a short-lived verification token checked by the `place-order` Edge Function. Both Turnstile keys must belong to the same widget. Never use a `VITE_` prefix for the secret key or Cloudflare's test keys on a live store.
