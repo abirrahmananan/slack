@@ -95,20 +95,32 @@ const recordWebhookActivity = async (supabase, eventType, message, metadata = {}
 };
 
 const verifyWebhook = async (request, response, env, createSupabaseClient) => {
-  const url = new URL(request.url || "/", "http://localhost");
+  let url;
+  try {
+    url = new URL(request.url || "/", "http://localhost");
+  } catch {
+    return sendWebhookResponse(request, response, 403, "Forbidden", "query_parse_failed");
+  }
+
   const mode = url.searchParams.get("hub.mode");
   const verifyToken = url.searchParams.get("hub.verify_token");
   const challenge = url.searchParams.get("hub.challenge");
   const expectedToken = env.META_VERIFY_TOKEN;
 
-  if (
-    mode !== "subscribe"
-    || !verifyToken
-    || !expectedToken
-    || challenge === null
-    || !constantTimeEqual(verifyToken, expectedToken)
-  ) {
-    return sendWebhookResponse(request, response, 403, "Forbidden", "verification_rejected");
+  if (mode !== "subscribe") {
+    return sendWebhookResponse(request, response, 403, "Forbidden", "mode_invalid");
+  }
+  if (typeof expectedToken !== "string" || expectedToken.trim().length === 0) {
+    return sendWebhookResponse(request, response, 403, "Forbidden", "environment_variable_missing");
+  }
+  if (verifyToken === null || verifyToken.length === 0) {
+    return sendWebhookResponse(request, response, 403, "Forbidden", "verify_token_missing");
+  }
+  if (challenge === null || challenge.trim().length === 0) {
+    return sendWebhookResponse(request, response, 403, "Forbidden", "challenge_missing");
+  }
+  if (!constantTimeEqual(verifyToken, expectedToken)) {
+    return sendWebhookResponse(request, response, 403, "Forbidden", "verify_token_mismatch");
   }
 
   try {
@@ -129,7 +141,7 @@ const verifyWebhook = async (request, response, env, createSupabaseClient) => {
     );
   }
 
-  return sendWebhookResponse(request, response, 200, challenge);
+  return sendWebhookResponse(request, response, 200, challenge, "verification_success");
 };
 
 const receiveWebhook = async (request, response, env, createSupabaseClient) => {

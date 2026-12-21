@@ -46,7 +46,10 @@ const responseRecorder = () => ({
   },
 });
 
-const createTestHandler = (rpc = async () => ({ data: true, error: null })) => {
+const createTestHandler = (
+  rpc = async () => ({ data: true, error: null }),
+  envOverrides = {},
+) => {
   const calls = [];
   const activities = [];
   const handler = createMessengerWebhookHandler({
@@ -54,6 +57,7 @@ const createTestHandler = (rpc = async () => ({ data: true, error: null })) => {
       META_APP_SECRET: APP_SECRET,
       META_PAGE_ID: PAGE_ID,
       META_VERIFY_TOKEN: VERIFY_TOKEN,
+      ...envOverrides,
     },
     createSupabaseClient: () => ({
       from(table) {
@@ -72,6 +76,18 @@ const createTestHandler = (rpc = async () => ({ data: true, error: null })) => {
     }),
   });
   return { handler, calls, activities };
+};
+
+const verificationRequest = (params = {}) => {
+  const search = new URLSearchParams();
+  for (const [name, value] of Object.entries(params)) {
+    if (value !== undefined) search.set(name, value);
+  }
+  return {
+    method: "GET",
+    url: `/api/messenger/webhook?${search.toString()}`,
+    headers: {},
+  };
 };
 
 const captureInfo = async (operation) => {
@@ -138,11 +154,11 @@ test("returns 401 for an invalid webhook signature", async () => {
 test("records successful Meta challenge verification without logging query secrets", async () => {
   const { handler, activities } = createTestHandler();
   const challenge = "challenge-value";
-  const request = {
-    method: "GET",
-    url: `/api/messenger/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=${challenge}`,
-    headers: {},
-  };
+  const request = verificationRequest({
+    "hub.mode": "subscribe",
+    "hub.verify_token": VERIFY_TOKEN,
+    "hub.challenge": challenge,
+  });
   const response = responseRecorder();
   let logs;
 
@@ -156,7 +172,93 @@ test("records successful Meta challenge verification without logging query secre
   assert.match(logs, /"method":"GET"/);
   assert.match(logs, /"route":"\/api\/messenger\/webhook"/);
   assert.match(logs, /"responseStatus":200/);
+  assert.match(logs, /"errorCategory":"verification_success"/);
   assert.doesNotMatch(logs, new RegExp(`${VERIFY_TOKEN}|${challenge}`));
+});
+
+test("returns 403 and logs verify_token_mismatch for a wrong token", async () => {
+  const { handler, activities } = createTestHandler();
+  const response = responseRecorder();
+  const logs = await captureInfo(() => handler(verificationRequest({
+    "hub.mode": "subscribe",
+    "hub.verify_token": "different-token",
+    "hub.challenge": "challenge",
+  }), response));
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(activities.length, 0);
+  assert.match(logs, /"errorCategory":"verify_token_mismatch"/);
+  assert.doesNotMatch(logs, /different-token|test-verify-token/);
+});
+
+test("returns 403 and logs verify_token_missing when the query token is absent", async () => {
+  const { handler, activities } = createTestHandler();
+  const response = responseRecorder();
+  const logs = await captureInfo(() => handler(verificationRequest({
+    "hub.mode": "subscribe",
+    "hub.challenge": "challenge",
+  }), response));
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(activities.length, 0);
+  assert.match(logs, /"errorCategory":"verify_token_missing"/);
+});
+
+test("returns 403 and logs mode_invalid for a non-subscribe request", async () => {
+  const { handler, activities } = createTestHandler();
+  const response = responseRecorder();
+  const logs = await captureInfo(() => handler(verificationRequest({
+    "hub.mode": "unsubscribe",
+    "hub.verify_token": VERIFY_TOKEN,
+    "hub.challenge": "challenge",
+  }), response));
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(activities.length, 0);
+  assert.match(logs, /"errorCategory":"mode_invalid"/);
+});
+
+test("returns 403 and logs query_parse_failed for a malformed request URL", async () => {
+  const { handler, activities } = createTestHandler();
+  const response = responseRecorder();
+  const logs = await captureInfo(() => handler({
+    method: "GET",
+    url: "http://[",
+    headers: {},
+  }, response));
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(activities.length, 0);
+  assert.match(logs, /"errorCategory":"query_parse_failed"/);
+  assert.doesNotMatch(logs, /http:\/\/\[/);
+});
+
+test("returns 403 and logs challenge_missing when the challenge is absent", async () => {
+  const { handler, activities } = createTestHandler();
+  const response = responseRecorder();
+  const logs = await captureInfo(() => handler(verificationRequest({
+    "hub.mode": "subscribe",
+    "hub.verify_token": VERIFY_TOKEN,
+  }), response));
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(activities.length, 0);
+  assert.match(logs, /"errorCategory":"challenge_missing"/);
+});
+
+test("returns 403 and logs environment_variable_missing when the runtime token is absent", async () => {
+  const { handler, activities } = createTestHandler(undefined, { META_VERIFY_TOKEN: "" });
+  const response = responseRecorder();
+  const logs = await captureInfo(() => handler(verificationRequest({
+    "hub.mode": "subscribe",
+    "hub.verify_token": VERIFY_TOKEN,
+    "hub.challenge": "challenge",
+  }), response));
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(activities.length, 0);
+  assert.match(logs, /"errorCategory":"environment_variable_missing"/);
+  assert.doesNotMatch(logs, /test-verify-token/);
 });
 
 test("does not claim successful verification if its timestamp cannot be persisted", async () => {
@@ -175,9 +277,11 @@ test("does not claim successful verification if its timestamp cannot be persiste
   const response = responseRecorder();
 
   await handler({
-    method: "GET",
-    url: `/api/messenger/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=challenge`,
-    headers: {},
+    ...verificationRequest({
+      "hub.mode": "subscribe",
+      "hub.verify_token": VERIFY_TOKEN,
+      "hub.challenge": "challenge",
+    }),
   }, response);
 
   assert.equal(response.statusCode, 500);
