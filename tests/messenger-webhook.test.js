@@ -102,6 +102,29 @@ const captureInfo = async (operation) => {
   return logs.join("\n");
 };
 
+const verificationDiagnosticFrom = (logs) => {
+  const diagnostic = logs
+    .split(/\r?\n/)
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    })
+    .find((entry) => entry && Object.prototype.hasOwnProperty.call(entry, "runtimeTokenPresent"));
+
+  assert.ok(diagnostic, "Expected a verification diagnostic log.");
+  assert.deepEqual(Object.keys(diagnostic).sort(), [
+    "challengePresent",
+    "exactMatch",
+    "incomingTokenPresent",
+    "modeValid",
+    "runtimeTokenPresent",
+  ]);
+  return diagnostic;
+};
+
 test("parses a valid incoming message using its page-scoped sender ID", () => {
   assert.deepEqual(parseMessengerEvents(payloadWith(messageEvent()), PAGE_ID), [{
     messengerPsid: "psid-456",
@@ -174,6 +197,13 @@ test("records successful Meta challenge verification without logging query secre
   assert.match(logs, /"responseStatus":200/);
   assert.match(logs, /"errorCategory":"verification_success"/);
   assert.doesNotMatch(logs, new RegExp(`${VERIFY_TOKEN}|${challenge}`));
+  assert.deepEqual(verificationDiagnosticFrom(logs), {
+    runtimeTokenPresent: true,
+    incomingTokenPresent: true,
+    exactMatch: true,
+    modeValid: true,
+    challengePresent: true,
+  });
 });
 
 test("returns 403 and logs verify_token_mismatch for a wrong token", async () => {
@@ -189,6 +219,13 @@ test("returns 403 and logs verify_token_mismatch for a wrong token", async () =>
   assert.equal(activities.length, 0);
   assert.match(logs, /"errorCategory":"verify_token_mismatch"/);
   assert.doesNotMatch(logs, /different-token|test-verify-token/);
+  assert.deepEqual(verificationDiagnosticFrom(logs), {
+    runtimeTokenPresent: true,
+    incomingTokenPresent: true,
+    exactMatch: false,
+    modeValid: true,
+    challengePresent: true,
+  });
 });
 
 test("returns 403 and logs verify_token_missing when the query token is absent", async () => {
@@ -202,6 +239,13 @@ test("returns 403 and logs verify_token_missing when the query token is absent",
   assert.equal(response.statusCode, 403);
   assert.equal(activities.length, 0);
   assert.match(logs, /"errorCategory":"verify_token_missing"/);
+  assert.deepEqual(verificationDiagnosticFrom(logs), {
+    runtimeTokenPresent: true,
+    incomingTokenPresent: false,
+    exactMatch: false,
+    modeValid: true,
+    challengePresent: true,
+  });
 });
 
 test("returns 403 and logs mode_invalid for a non-subscribe request", async () => {
@@ -216,6 +260,13 @@ test("returns 403 and logs mode_invalid for a non-subscribe request", async () =
   assert.equal(response.statusCode, 403);
   assert.equal(activities.length, 0);
   assert.match(logs, /"errorCategory":"mode_invalid"/);
+  assert.deepEqual(verificationDiagnosticFrom(logs), {
+    runtimeTokenPresent: true,
+    incomingTokenPresent: true,
+    exactMatch: true,
+    modeValid: false,
+    challengePresent: true,
+  });
 });
 
 test("returns 403 and logs query_parse_failed for a malformed request URL", async () => {
@@ -231,6 +282,13 @@ test("returns 403 and logs query_parse_failed for a malformed request URL", asyn
   assert.equal(activities.length, 0);
   assert.match(logs, /"errorCategory":"query_parse_failed"/);
   assert.doesNotMatch(logs, /http:\/\/\[/);
+  assert.deepEqual(verificationDiagnosticFrom(logs), {
+    runtimeTokenPresent: true,
+    incomingTokenPresent: false,
+    exactMatch: false,
+    modeValid: false,
+    challengePresent: false,
+  });
 });
 
 test("returns 403 and logs challenge_missing when the challenge is absent", async () => {
@@ -244,6 +302,13 @@ test("returns 403 and logs challenge_missing when the challenge is absent", asyn
   assert.equal(response.statusCode, 403);
   assert.equal(activities.length, 0);
   assert.match(logs, /"errorCategory":"challenge_missing"/);
+  assert.deepEqual(verificationDiagnosticFrom(logs), {
+    runtimeTokenPresent: true,
+    incomingTokenPresent: true,
+    exactMatch: true,
+    modeValid: true,
+    challengePresent: false,
+  });
 });
 
 test("returns 403 and logs environment_variable_missing when the runtime token is absent", async () => {
@@ -259,6 +324,13 @@ test("returns 403 and logs environment_variable_missing when the runtime token i
   assert.equal(activities.length, 0);
   assert.match(logs, /"errorCategory":"environment_variable_missing"/);
   assert.doesNotMatch(logs, /test-verify-token/);
+  assert.deepEqual(verificationDiagnosticFrom(logs), {
+    runtimeTokenPresent: false,
+    incomingTokenPresent: true,
+    exactMatch: false,
+    modeValid: true,
+    challengePresent: true,
+  });
 });
 
 test("does not claim successful verification if its timestamp cannot be persisted", async () => {

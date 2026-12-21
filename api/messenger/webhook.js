@@ -60,6 +60,29 @@ const constantTimeEqual = (left, right) => {
   return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
 };
 
+const createVerificationDiagnostic = (mode, verifyToken, challenge, expectedToken) => {
+  const runtimeTokenPresent =
+    typeof expectedToken === "string" && expectedToken.trim().length > 0;
+  const incomingTokenPresent =
+    typeof verifyToken === "string" && verifyToken.length > 0;
+
+  return {
+    runtimeTokenPresent,
+    incomingTokenPresent,
+    exactMatch: runtimeTokenPresent
+      && incomingTokenPresent
+      && constantTimeEqual(verifyToken, expectedToken),
+    modeValid: mode === "subscribe",
+    challengePresent: typeof challenge === "string" && challenge.trim().length > 0,
+  };
+};
+
+const logVerificationDiagnostic = (mode, verifyToken, challenge, expectedToken) => {
+  console.info(JSON.stringify(
+    createVerificationDiagnostic(mode, verifyToken, challenge, expectedToken),
+  ));
+};
+
 const readRawBody = async (request) => {
   const contentLength = request.headers?.["content-length"];
   if (
@@ -99,6 +122,7 @@ const verifyWebhook = async (request, response, env, createSupabaseClient) => {
   try {
     url = new URL(request.url || "/", "http://localhost");
   } catch {
+    logVerificationDiagnostic(null, null, null, env.META_VERIFY_TOKEN);
     return sendWebhookResponse(request, response, 403, "Forbidden", "query_parse_failed");
   }
 
@@ -106,6 +130,7 @@ const verifyWebhook = async (request, response, env, createSupabaseClient) => {
   const verifyToken = url.searchParams.get("hub.verify_token");
   const challenge = url.searchParams.get("hub.challenge");
   const expectedToken = env.META_VERIFY_TOKEN;
+  logVerificationDiagnostic(mode, verifyToken, challenge, expectedToken);
 
   if (mode !== "subscribe") {
     return sendWebhookResponse(request, response, 403, "Forbidden", "mode_invalid");
