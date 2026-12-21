@@ -3,6 +3,8 @@ import test from "node:test";
 import { createMessengerStatusHandler } from "../api/messenger/status.js";
 
 const timestamp = "2026-12-22T01:00:00.000Z";
+const verifiedAt = "2026-12-21T23:00:00.000Z";
+const postAt = "2026-12-22T00:30:00.000Z";
 const secretValues = {
   META_PAGE_ID: "private-page-id",
   META_APP_SECRET: "private-app-secret",
@@ -22,16 +24,13 @@ const responseRecorder = () => ({
   },
 });
 
-const successfulQuery = (result = { data: { created_at: timestamp }, error: null }) => ({
+const successfulQuery = (results = {}) => ({
   from(table) {
-    assert.equal(table, "messenger_messages");
     return {
       select(columns) {
         assert.equal(columns, "created_at");
         return {
           eq(column, value) {
-            assert.equal(column, "direction");
-            assert.equal(value, "incoming");
             return {
               order(orderColumn, options) {
                 assert.equal(orderColumn, "created_at");
@@ -40,7 +39,24 @@ const successfulQuery = (result = { data: { created_at: timestamp }, error: null
                   limit(count) {
                     assert.equal(count, 1);
                     return {
-                      maybeSingle: async () => result,
+                      maybeSingle: async () => {
+                        assert.equal(options.ascending, false);
+                        if (table === "messenger_messages") {
+                          assert.equal(column, "direction");
+                          assert.equal(value, "incoming");
+                          return results.messages || {
+                            data: { created_at: timestamp },
+                            error: null,
+                          };
+                        }
+                        assert.equal(table, "ai_activity_logs");
+                        assert.equal(column, "event_type");
+                        if (value === "messenger_webhook_verified") {
+                          return results.verification || { data: null, error: null };
+                        }
+                        assert.equal(value, "messenger_webhook_post_received");
+                        return results.incomingPost || { data: null, error: null };
+                      },
                     };
                   },
                 };
@@ -77,13 +93,14 @@ test("reports missing configuration without querying Supabase", async () => {
   assert.equal(body.metaConfigured, false);
   assert.equal(body.pageAccessTokenConfigured, false);
   assert.equal(body.webhookVerified, false);
+  assert.equal(body.webhookVerifiedAt, null);
+  assert.equal(body.lastIncomingPostAt, null);
   assert.equal(body.automaticRepliesActive, false);
 });
 
 test("reports database failures without exposing error details", async () => {
   const handler = createHandler({}, successfulQuery({
-    data: null,
-    error: { code: "XX000", message: "private database error" },
+    messages: { data: null, error: { code: "XX000", message: "private database error" } },
   }));
   const response = responseRecorder();
 
@@ -93,6 +110,7 @@ test("reports database failures without exposing error details", async () => {
   assert.equal(response.statusCode, 200);
   assert.equal(body.databaseConfigured, true);
   assert.equal(body.databaseConnected, false);
+  assert.equal(body.webhookVerified, false);
   assert.equal(response.body.includes("private database error"), false);
 });
 
@@ -111,11 +129,30 @@ test("returns configured status and newest incoming message without secrets", as
   assert.equal(body.metaConfigured, true);
   assert.equal(body.pageAccessTokenConfigured, true);
   assert.equal(body.webhookVerified, false);
+  assert.equal(body.webhookVerifiedAt, null);
+  assert.equal(body.lastIncomingPostAt, null);
   assert.equal(body.lastIncomingMessageAt, timestamp);
   assert.equal(body.automaticRepliesActive, false);
   for (const secret of Object.values(secretValues)) {
     assert.equal(response.body.includes(secret), false);
   }
+});
+
+test("reports the persisted verification and signed POST separately from messages", async () => {
+  const handler = createHandler({}, successfulQuery({
+    verification: { data: { created_at: verifiedAt }, error: null },
+    incomingPost: { data: { created_at: postAt }, error: null },
+  }));
+  const response = responseRecorder();
+
+  await handler({ method: "GET" }, response);
+
+  const body = JSON.parse(response.body);
+  assert.equal(body.databaseConnected, true);
+  assert.equal(body.webhookVerified, true);
+  assert.equal(body.webhookVerifiedAt, verifiedAt);
+  assert.equal(body.lastIncomingPostAt, postAt);
+  assert.equal(body.lastIncomingMessageAt, timestamp);
 });
 
 test("returns 405 for non-GET requests", async () => {

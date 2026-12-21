@@ -7,6 +7,7 @@ import { parseMessengerEvents } from "../api/messenger/events.js";
 
 const PAGE_ID = "page-123";
 const APP_SECRET = "test-app-secret";
+const VERIFY_TOKEN = "test-verify-token";
 const timestamp = 1_700_000_000_000;
 
 const messageEvent = (overrides = {}) => ({
@@ -47,16 +48,42 @@ const responseRecorder = () => ({
 
 const createTestHandler = (rpc = async () => ({ data: true, error: null })) => {
   const calls = [];
+  const activities = [];
   const handler = createMessengerWebhookHandler({
-    env: { META_APP_SECRET: APP_SECRET, META_PAGE_ID: PAGE_ID },
+    env: {
+      META_APP_SECRET: APP_SECRET,
+      META_PAGE_ID: PAGE_ID,
+      META_VERIFY_TOKEN: VERIFY_TOKEN,
+    },
     createSupabaseClient: () => ({
+      from(table) {
+        assert.equal(table, "ai_activity_logs");
+        return {
+          insert: async (record) => {
+            activities.push(record);
+            return { error: null };
+          },
+        };
+      },
       rpc: async (name, args) => {
         calls.push({ name, args });
         return rpc(name, args);
       },
     }),
   });
-  return { handler, calls };
+  return { handler, calls, activities };
+};
+
+const captureInfo = async (operation) => {
+  const originalInfo = console.info;
+  const logs = [];
+  console.info = (...values) => logs.push(values.join(" "));
+  try {
+    await operation();
+  } finally {
+    console.info = originalInfo;
+  }
+  return logs.join("\n");
 };
 
 test("parses a valid incoming message using its page-scoped sender ID", () => {
@@ -92,14 +119,69 @@ test("deduplicates repeated Meta message IDs in a payload", () => {
 });
 
 test("returns 401 for an invalid webhook signature", async () => {
-  const { handler, calls } = createTestHandler();
+  const { handler, calls, activities } = createTestHandler();
   const request = signedRequest(payloadWith(messageEvent()), "wrong-secret");
   const response = responseRecorder();
+  let logs;
 
-  await handler(request, response);
+  logs = await captureInfo(() => handler(request, response));
 
   assert.equal(response.statusCode, 401);
   assert.equal(calls.length, 0);
+  assert.equal(activities.length, 0);
+  assert.match(logs, /"method":"POST"/);
+  assert.match(logs, /"responseStatus":401/);
+  assert.match(logs, /"errorCategory":"signature_invalid"/);
+  assert.doesNotMatch(logs, /Hello|psid-456|wrong-secret|test-app-secret/);
+});
+
+test("records successful Meta challenge verification without logging query secrets", async () => {
+  const { handler, activities } = createTestHandler();
+  const challenge = "challenge-value";
+  const request = {
+    method: "GET",
+    url: `/api/messenger/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=${challenge}`,
+    headers: {},
+  };
+  const response = responseRecorder();
+  let logs;
+
+  logs = await captureInfo(() => handler(request, response));
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body, challenge);
+  assert.equal(activities.length, 1);
+  assert.equal(activities[0].event_type, "messenger_webhook_verified");
+  assert.equal(activities[0].metadata.verification_method, "meta_get_challenge");
+  assert.match(logs, /"method":"GET"/);
+  assert.match(logs, /"route":"\/api\/messenger\/webhook"/);
+  assert.match(logs, /"responseStatus":200/);
+  assert.doesNotMatch(logs, new RegExp(`${VERIFY_TOKEN}|${challenge}`));
+});
+
+test("does not claim successful verification if its timestamp cannot be persisted", async () => {
+  const handler = createMessengerWebhookHandler({
+    env: {
+      META_APP_SECRET: APP_SECRET,
+      META_PAGE_ID: PAGE_ID,
+      META_VERIFY_TOKEN: VERIFY_TOKEN,
+    },
+    createSupabaseClient: () => ({
+      from: () => ({
+        insert: async () => ({ error: { code: "XX000", message: "private db error" } }),
+      }),
+    }),
+  });
+  const response = responseRecorder();
+
+  await handler({
+    method: "GET",
+    url: `/api/messenger/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=challenge`,
+    headers: {},
+  }, response);
+
+  assert.equal(response.statusCode, 500);
+  assert.doesNotMatch(response.body, /private db error/);
 });
 
 test("returns 400 for malformed signed JSON", async () => {
@@ -113,20 +195,27 @@ test("returns 400 for malformed signed JSON", async () => {
 });
 
 test("handles multiple incoming events in one webhook payload", async () => {
-  const { handler, calls } = createTestHandler();
+  const { handler, calls, activities } = createTestHandler();
   const secondEvent = messageEvent({
     sender: { id: "psid-789" },
     message: { mid: "mid.456", text: "Another message" },
   });
   const request = signedRequest(payloadWith(messageEvent(), secondEvent));
   const response = responseRecorder();
+  let logs;
 
-  await handler(request, response);
+  logs = await captureInfo(() => handler(request, response));
 
   assert.equal(response.statusCode, 200);
   assert.equal(calls.length, 2);
+  assert.equal(activities.length, 1);
+  assert.equal(activities[0].event_type, "messenger_webhook_post_received");
+  assert.equal(activities[0].metadata.body_bytes, Buffer.byteLength(JSON.stringify(payloadWith(messageEvent(), secondEvent))));
   assert.equal(calls[0].name, "record_messenger_incoming_message");
   assert.equal(calls[1].args.p_messenger_psid, "psid-789");
+  assert.match(logs, /"method":"POST"/);
+  assert.match(logs, /"responseStatus":200/);
+  assert.doesNotMatch(logs, /Hello|psid-456|psid-789|test-app-secret/);
 });
 
 test("acknowledges database-detected duplicate message IDs", async () => {

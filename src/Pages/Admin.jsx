@@ -153,16 +153,22 @@ const Admin = () => {
         "webhookVerified",
         "automaticRepliesActive",
       ];
+      const timestampFields = [
+        "webhookVerifiedAt",
+        "lastIncomingPostAt",
+        "lastIncomingMessageAt",
+      ];
       if (
         status?.apiStatus !== "available"
         || booleanFields.some((field) => typeof status[field] !== "boolean")
-        || (
-          status.lastIncomingMessageAt !== null
+        || timestampFields.some((field) => (
+          status[field] !== null
           && (
-            typeof status.lastIncomingMessageAt !== "string"
-            || Number.isNaN(Date.parse(status.lastIncomingMessageAt))
+            typeof status[field] !== "string"
+            || Number.isNaN(Date.parse(status[field]))
           )
-        )
+        ))
+        || status.webhookVerified !== Boolean(status.webhookVerifiedAt)
       ) {
         throw new Error("Status API response was invalid.");
       }
@@ -2553,6 +2559,20 @@ const Admin = () => {
                                 "Webhook Verification Status",
                                 messengerStatus.webhookVerified ? "Verified" : "Not Verified",
                                 messengerStatus.webhookVerified,
+                              ],
+                              [
+                                "Webhook Verified At",
+                                messengerStatus.webhookVerifiedAt
+                                  ? formatOrderDate(messengerStatus.webhookVerifiedAt)
+                                  : "No successful verification recorded",
+                                messengerStatus.webhookVerified,
+                              ],
+                              [
+                                "Last Incoming Webhook POST",
+                                messengerStatus.lastIncomingPostAt
+                                  ? formatOrderDate(messengerStatus.lastIncomingPostAt)
+                                  : "No signed POST recorded",
+                                Boolean(messengerStatus.lastIncomingPostAt),
                               ],
                               [
                                 "Last Incoming Message",

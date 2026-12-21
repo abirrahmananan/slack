@@ -10,6 +10,20 @@ const sendJson = (response, status, body) => {
   response.end(JSON.stringify(body));
 };
 
+const getLatestTimestamp = (data) =>
+  typeof data?.created_at === "string" && !Number.isNaN(Date.parse(data.created_at))
+    ? data.created_at
+    : null;
+
+const getLatestActivity = (supabase, eventType) =>
+  supabase
+    .from("ai_activity_logs")
+    .select("created_at")
+    .eq("event_type", eventType)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
 export const createMessengerStatusHandler = ({
   env = process.env,
   createSupabaseClient = createMessengerSupabaseClient,
@@ -35,6 +49,8 @@ export const createMessengerStatusHandler = ({
     ].every(isConfigured),
     pageAccessTokenConfigured: isConfigured(env.META_PAGE_ACCESS_TOKEN),
     webhookVerified: false,
+    webhookVerifiedAt: null,
+    lastIncomingPostAt: null,
     lastIncomingMessageAt: null,
     automaticRepliesActive: false,
   };
@@ -45,33 +61,29 @@ export const createMessengerStatusHandler = ({
         ...env,
         SUPABASE_SECRET_KEY: supabaseKey,
       });
-      const { data, error } = await supabase
-        .from("messenger_messages")
-        .select("created_at")
-        .eq("direction", "incoming")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const [messages, verification, incomingPosts] = await Promise.all([
+        supabase
+          .from("messenger_messages")
+          .select("created_at")
+          .eq("direction", "incoming")
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        getLatestActivity(supabase, "messenger_webhook_verified"),
+        getLatestActivity(supabase, "messenger_webhook_post_received"),
+      ]);
 
-      if (error) {
-        console.error(
-          "Could not check Messenger status database connection.",
-          error.code || "Unknown database error.",
-        );
+      if (messages.error || verification.error || incomingPosts.error) {
+        console.error("Could not check Messenger status database connection.", "database_query_failed");
       } else {
         status.databaseConnected = true;
-        if (
-          typeof data?.created_at === "string"
-          && !Number.isNaN(Date.parse(data.created_at))
-        ) {
-          status.lastIncomingMessageAt = data.created_at;
-        }
+        status.lastIncomingMessageAt = getLatestTimestamp(messages.data);
+        status.webhookVerifiedAt = getLatestTimestamp(verification.data);
+        status.webhookVerified = Boolean(status.webhookVerifiedAt);
+        status.lastIncomingPostAt = getLatestTimestamp(incomingPosts.data);
       }
-    } catch (error) {
-      console.error(
-        "Could not check Messenger status database connection.",
-        error?.code || "Server configuration or database error.",
-      );
+    } catch {
+      console.error("Could not check Messenger status database connection.", "database_check_failed");
     }
   }
 

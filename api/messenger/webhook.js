@@ -18,11 +18,40 @@ const sendText = (response, status, body) => {
   response.end(body);
 };
 
+const getRoute = (request) => {
+  try {
+    return new URL(request.url || "/", "http://localhost").pathname;
+  } catch {
+    return "/api/messenger/webhook";
+  }
+};
+
+const logRequest = (request) => {
+  console.info(JSON.stringify({
+    event: "messenger_webhook",
+    phase: "request",
+    method: request.method,
+    route: getRoute(request),
+  }));
+};
+
+const sendWebhookResponse = (request, response, status, body, errorCategory = "none") => {
+  console.info(JSON.stringify({
+    event: "messenger_webhook",
+    phase: "response",
+    method: request.method,
+    route: getRoute(request),
+    responseStatus: status,
+    errorCategory,
+  }));
+  return sendText(response, status, body);
+};
+
 const sendPayloadTooLarge = (request, response) => {
   request.pause();
   response.shouldKeepAlive = false;
   response.setHeader("Connection", "close");
-  return sendText(response, 413, "Payload Too Large");
+  return sendWebhookResponse(request, response, 413, "Payload Too Large", "payload_too_large");
 };
 
 const constantTimeEqual = (left, right) => {
@@ -56,7 +85,16 @@ const readRawBody = async (request) => {
   return Buffer.concat(chunks);
 };
 
-const verifyWebhook = (request, response, env) => {
+const recordWebhookActivity = async (supabase, eventType, message, metadata = {}) => {
+  const { error } = await supabase.from("ai_activity_logs").insert({
+    event_type: eventType,
+    message,
+    metadata,
+  });
+  if (error) throw error;
+};
+
+const verifyWebhook = async (request, response, env, createSupabaseClient) => {
   const url = new URL(request.url || "/", "http://localhost");
   const mode = url.searchParams.get("hub.mode");
   const verifyToken = url.searchParams.get("hub.verify_token");
@@ -70,10 +108,28 @@ const verifyWebhook = (request, response, env) => {
     || challenge === null
     || !constantTimeEqual(verifyToken, expectedToken)
   ) {
-    return sendText(response, 403, "Forbidden");
+    return sendWebhookResponse(request, response, 403, "Forbidden", "verification_rejected");
   }
 
-  return sendText(response, 200, challenge);
+  try {
+    const supabase = createSupabaseClient(env);
+    await recordWebhookActivity(
+      supabase,
+      "messenger_webhook_verified",
+      "Messenger webhook verification challenge accepted.",
+      { verification_method: "meta_get_challenge" },
+    );
+  } catch {
+    return sendWebhookResponse(
+      request,
+      response,
+      500,
+      "Webhook verification could not be recorded",
+      "verification_record_failed",
+    );
+  }
+
+  return sendWebhookResponse(request, response, 200, challenge);
 };
 
 const receiveWebhook = async (request, response, env, createSupabaseClient) => {
@@ -81,10 +137,14 @@ const receiveWebhook = async (request, response, env, createSupabaseClient) => {
   const signatureMatch = typeof signature === "string"
     ? /^sha256=([a-f0-9]{64})$/i.exec(signature)
     : null;
-  if (!signatureMatch) return sendText(response, 401, "Unauthorized");
+  if (!signatureMatch) {
+    return sendWebhookResponse(request, response, 401, "Unauthorized", "signature_missing_or_malformed");
+  }
 
   const appSecret = env.META_APP_SECRET;
-  if (!appSecret) return sendText(response, 500, "Webhook is not configured");
+  if (!appSecret) {
+    return sendWebhookResponse(request, response, 500, "Webhook is not configured", "configuration_missing");
+  }
 
   let rawBody;
   try {
@@ -93,20 +153,39 @@ const receiveWebhook = async (request, response, env, createSupabaseClient) => {
     if (error instanceof PayloadTooLargeError) {
       return sendPayloadTooLarge(request, response);
     }
-    return sendText(response, 400, "Invalid request body");
+    return sendWebhookResponse(request, response, 400, "Invalid request body", "body_read_failed");
   }
 
   const expectedSignature = createHmac("sha256", appSecret).update(rawBody).digest();
   const receivedSignature = Buffer.from(signatureMatch[1], "hex");
   if (!timingSafeEqual(expectedSignature, receivedSignature)) {
-    return sendText(response, 401, "Unauthorized");
+    return sendWebhookResponse(request, response, 401, "Unauthorized", "signature_invalid");
+  }
+
+  let supabase;
+  try {
+    supabase = createSupabaseClient(env);
+    await recordWebhookActivity(
+      supabase,
+      "messenger_webhook_post_received",
+      "Received a signed Messenger webhook POST.",
+      { body_bytes: rawBody.length },
+    );
+  } catch {
+    return sendWebhookResponse(
+      request,
+      response,
+      500,
+      "Could not record webhook delivery",
+      "post_activity_record_failed",
+    );
   }
 
   let payload;
   try {
     payload = JSON.parse(rawBody.toString("utf8"));
   } catch {
-    return sendText(response, 400, "Invalid JSON payload");
+    return sendWebhookResponse(request, response, 400, "Invalid JSON payload", "invalid_json");
   }
 
   if (
@@ -116,23 +195,24 @@ const receiveWebhook = async (request, response, env, createSupabaseClient) => {
     || payload.object !== "page"
     || !Array.isArray(payload.entry)
   ) {
-    return sendText(response, 400, "Unsupported webhook object");
+    return sendWebhookResponse(request, response, 400, "Unsupported webhook object", "unsupported_payload");
   }
 
   const pageId = env.META_PAGE_ID;
-  if (!pageId) return sendText(response, 500, "Webhook is not configured");
+  if (!pageId) {
+    return sendWebhookResponse(request, response, 500, "Webhook is not configured", "configuration_missing");
+  }
 
   let events;
   try {
     events = parseMessengerEvents(payload, pageId);
   } catch {
-    return sendText(response, 400, "Invalid webhook payload");
+    return sendWebhookResponse(request, response, 400, "Invalid webhook payload", "invalid_payload");
   }
 
-  if (events.length === 0) return sendText(response, 200, "EVENT_RECEIVED");
+  if (events.length === 0) return sendWebhookResponse(request, response, 200, "EVENT_RECEIVED");
 
   try {
-    const supabase = createSupabaseClient(env);
     for (const event of events) {
       const { data, error } = await supabase.rpc("record_messenger_incoming_message", {
         p_messenger_psid: event.messengerPsid,
@@ -142,36 +222,43 @@ const receiveWebhook = async (request, response, env, createSupabaseClient) => {
       });
 
       if (error) {
-        console.error("Could not persist Messenger webhook event.", error.code || "Unknown database error.");
-        return sendText(response, 500, "Could not process webhook event");
+        return sendWebhookResponse(request, response, 500, "Could not process webhook event", "message_persist_failed");
       }
       if (typeof data !== "boolean") {
-        console.error("Could not persist Messenger webhook event.", "Unexpected database response.");
-        return sendText(response, 500, "Could not process webhook event");
+        return sendWebhookResponse(
+          request,
+          response,
+          500,
+          "Could not process webhook event",
+          "message_persist_response_invalid",
+        );
       }
     }
-  } catch (error) {
-    console.error(
-      "Could not persist Messenger webhook event.",
-      error?.code || "Server configuration or database error.",
-    );
-    return sendText(response, 500, "Could not process webhook event");
+  } catch {
+    return sendWebhookResponse(request, response, 500, "Could not process webhook event", "message_persist_failed");
   }
 
-  return sendText(response, 200, "EVENT_RECEIVED");
+  return sendWebhookResponse(request, response, 200, "EVENT_RECEIVED");
 };
 
 export const createMessengerWebhookHandler = ({
   env = process.env,
   createSupabaseClient = createMessengerSupabaseClient,
 } = {}) => async function handler(request, response) {
-  if (request.method === "GET") return verifyWebhook(request, response, env);
-  if (request.method === "POST") {
-    return receiveWebhook(request, response, env, createSupabaseClient);
-  }
+  logRequest(request);
+  try {
+    if (request.method === "GET") {
+      return await verifyWebhook(request, response, env, createSupabaseClient);
+    }
+    if (request.method === "POST") {
+      return await receiveWebhook(request, response, env, createSupabaseClient);
+    }
 
-  response.setHeader("Allow", "GET, POST");
-  return sendText(response, 405, "Method Not Allowed");
+    response.setHeader("Allow", "GET, POST");
+    return sendWebhookResponse(request, response, 405, "Method Not Allowed", "method_not_allowed");
+  } catch {
+    return sendWebhookResponse(request, response, 500, "Internal server error", "unexpected_error");
+  }
 };
 
 export default createMessengerWebhookHandler();

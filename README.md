@@ -24,9 +24,13 @@ The Turnstile site key is public and belongs in the Vite environment. Its secret
 
 ## Messenger webhook
 
-The Vercel endpoint at `/api/messenger/webhook` verifies Meta's challenge and signed Page events, then records supported incoming text messages. Apply the updated `supabase/setup.sql` to add its transaction-safe persistence function; no new tables or RLS policy changes are needed.
+The Vercel endpoint at `/api/messenger/webhook` verifies Meta's challenge and signed Page events, then records supported incoming text messages. Successful challenge checks and signed POST deliveries are separately timestamped in the existing admin-protected `ai_activity_logs` table; the status endpoint reports those timestamps separately from persisted messages. Apply the updated `supabase/setup.sql` to add its transaction-safe message persistence function. No new table or RLS policy is needed for webhook diagnostics.
 
 Configure these as server-side Vercel environment variables: `META_VERIFY_TOKEN`, `META_APP_SECRET`, `META_PAGE_ID`, `SUPABASE_URL`, and `SUPABASE_SECRET_KEY`. `SUPABASE_SERVICE_ROLE_KEY` is accepted only as a backward-compatible fallback. Never use a `VITE_` prefix for these values. This phase does not send replies and does not require `META_PAGE_ACCESS_TOKEN`.
+
+### Debugging deliveries
+
+In the Meta App Dashboard, configure the Page webhook callback as `https://<production-domain>/api/messenger/webhook` (not `/api/messenger/status`) and use the matching verify token. A `subscribed_apps` listing confirms Page field subscriptions, but not that a delivery reached Vercel. For a Development Mode test, add the sending Facebook account as an app tester/developer/admin, have them accept the role invitation, then send a text message to the subscribed Page. Check Vercel logs for the webhook's method, route, HTTP status, and safe error category. The Admin status distinguishes the recorded verification handshake, signed POST delivery, and stored incoming message. Postbacks/referrals can be delivered but are intentionally not stored as incoming text messages.
 
 ## Cash-on-delivery workflow
 
