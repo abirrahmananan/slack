@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   approveOrderSubmission,
   deleteOrder,
@@ -132,6 +132,49 @@ const Admin = () => {
   const [hasLoadedAiAgent, setHasLoadedAiAgent] = useState(false);
   const [hasLoadedAiAgentData, setHasLoadedAiAgentData] = useState(false);
   const [isSavingAiAgent, setIsSavingAiAgent] = useState(false);
+  const [messengerStatus, setMessengerStatus] = useState(null);
+  const [messengerStatusError, setMessengerStatusError] = useState("");
+  const [isLoadingMessengerStatus, setIsLoadingMessengerStatus] = useState(false);
+
+  const refreshMessengerStatus = useCallback(async () => {
+    setIsLoadingMessengerStatus(true);
+    setMessengerStatusError("");
+
+    try {
+      const response = await fetch("/api/messenger/status", { cache: "no-store" });
+      if (!response.ok) throw new Error("Status API request failed.");
+
+      const status = await response.json();
+      const booleanFields = [
+        "databaseConfigured",
+        "databaseConnected",
+        "metaConfigured",
+        "pageAccessTokenConfigured",
+        "webhookVerified",
+        "automaticRepliesActive",
+      ];
+      if (
+        status?.apiStatus !== "available"
+        || booleanFields.some((field) => typeof status[field] !== "boolean")
+        || (
+          status.lastIncomingMessageAt !== null
+          && (
+            typeof status.lastIncomingMessageAt !== "string"
+            || Number.isNaN(Date.parse(status.lastIncomingMessageAt))
+          )
+        )
+      ) {
+        throw new Error("Status API response was invalid.");
+      }
+
+      setMessengerStatus(status);
+    } catch {
+      setMessengerStatus(null);
+      setMessengerStatusError("Messenger status is temporarily unavailable. Please try again.");
+    } finally {
+      setIsLoadingMessengerStatus(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -251,6 +294,12 @@ const Admin = () => {
       active = false;
     };
   }, [activeMenu, isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated || activeMenu !== "AI Sales Agent") return undefined;
+    void Promise.resolve().then(refreshMessengerStatus);
+    return undefined;
+  }, [activeMenu, isAuthenticated, refreshMessengerStatus]);
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -2458,16 +2507,81 @@ const Admin = () => {
                       </div>
 
                       <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
                           <h3 className="font-bold text-gray-900">Messenger Connection</h3>
-                          <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Webhook Setup Pending</span>
+                          <button
+                            type="button"
+                            onClick={() => void refreshMessengerStatus()}
+                            disabled={isLoadingMessengerStatus}
+                            className="rounded-lg border border-gray-200 px-3 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {isLoadingMessengerStatus ? "Refreshing..." : "Refresh Status"}
+                          </button>
                         </div>
-                        <div className="mt-5 flex items-center gap-4">
-                          <div>
-                            <p className="font-semibold text-gray-900">Messenger webhook connection has not been verified.</p>
-                            <p className="mt-1 text-sm text-gray-500">No live connection check is available yet.</p>
-                          </div>
-                        </div>
+                        {messengerStatusError ? (
+                          <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-700">
+                            {messengerStatusError}
+                          </p>
+                        ) : isLoadingMessengerStatus && !messengerStatus ? (
+                          <p role="status" className="mt-4 rounded-lg bg-gray-50 px-3 py-3 text-sm text-gray-600">
+                            Checking Messenger connection status...
+                          </p>
+                        ) : messengerStatus ? (
+                          <dl className="mt-4 space-y-3">
+                            {[
+                              ["API Status", "Available", true],
+                              [
+                                "Supabase Database Connection",
+                                messengerStatus.databaseConnected
+                                  ? "Connected"
+                                  : messengerStatus.databaseConfigured
+                                    ? "Connection failed"
+                                    : "Not configured",
+                                messengerStatus.databaseConnected,
+                              ],
+                              [
+                                "Meta Configuration",
+                                messengerStatus.metaConfigured ? "Configured" : "Incomplete",
+                                messengerStatus.metaConfigured,
+                              ],
+                              [
+                                "Page Access Token Configuration",
+                                messengerStatus.pageAccessTokenConfigured ? "Configured" : "Missing",
+                                messengerStatus.pageAccessTokenConfigured,
+                              ],
+                              [
+                                "Webhook Verification Status",
+                                messengerStatus.webhookVerified ? "Verified" : "Not Verified",
+                                messengerStatus.webhookVerified,
+                              ],
+                              [
+                                "Last Incoming Message",
+                                messengerStatus.lastIncomingMessageAt
+                                  ? formatOrderDate(messengerStatus.lastIncomingMessageAt)
+                                  : "No messages recorded",
+                                Boolean(messengerStatus.lastIncomingMessageAt),
+                              ],
+                              [
+                                "Automatic Reply Status",
+                                messengerStatus.automaticRepliesActive ? "Active" : "Disabled",
+                                messengerStatus.automaticRepliesActive,
+                              ],
+                            ].map(([label, value, positive]) => (
+                              <div key={label} className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2 last:border-0 last:pb-0">
+                                <dt className="text-sm text-gray-600">{label}</dt>
+                                <dd className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                                  positive ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"
+                                }`}>
+                                  {value}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : (
+                          <p role="status" className="mt-4 rounded-lg bg-gray-50 px-3 py-3 text-sm text-gray-600">
+                            Messenger status has not been checked.
+                          </p>
+                        )}
                       </div>
 
                       <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm sm:col-span-2">
