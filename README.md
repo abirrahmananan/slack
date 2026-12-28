@@ -10,6 +10,8 @@ React storefront for Shoulder Slack, backed by Supabase Auth, Database, Storage,
 4. Add `TURNSTILE_SECRET_KEY` to Supabase Edge Function secrets. Deploy both functions with the Supabase CLI.
 5. Run `npm run dev`, then sign in at `/admin`.
 
+The catalog supports T-Shirt, Wallet, and Gadget product types. Re-running the updated `supabase/setup.sql` moves existing products in categories named `Gadget` or `Gadgets` from the legacy Wallet type to Gadget.
+
 The Turnstile site key is public and belongs in the Vite environment. Its secret key must stay in Supabase secrets. Production builds intentionally fail when required public settings are missing or still contain the example placeholders.
 
 ## Production deployment

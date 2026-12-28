@@ -2,7 +2,7 @@ create table if not exists public.products (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   description text not null default '',
-  type text not null check (type in ('shirt', 'wallet')),
+  type text not null constraint products_type_check check (type in ('shirt', 'wallet', 'gadget')),
   category text not null default '',
   price numeric(10, 2) not null check (price > 0),
   old_price numeric(10, 2),
@@ -12,6 +12,32 @@ create table if not exists public.products (
   delivery_charge numeric(10, 2) not null default 60 check (delivery_charge >= 0),
   created_at timestamptz not null default now()
 );
+
+do $$
+declare
+  product_type_constraint text;
+begin
+  select pg_get_constraintdef(oid)
+    into product_type_constraint
+    from pg_constraint
+    where conrelid = 'public.products'::regclass
+      and conname = 'products_type_check';
+
+  if product_type_constraint is null then
+    alter table public.products
+      add constraint products_type_check check (type in ('shirt', 'wallet', 'gadget'));
+  elsif position('gadget' in lower(product_type_constraint)) = 0 then
+    alter table public.products drop constraint products_type_check;
+    alter table public.products
+      add constraint products_type_check check (type in ('shirt', 'wallet', 'gadget'));
+  end if;
+end;
+$$;
+
+update public.products
+  set type = 'gadget'
+  where type = 'wallet'
+    and lower(trim(category)) in ('gadget', 'gadgets');
 
 alter table public.products
   add column if not exists back_image text;

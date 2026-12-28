@@ -14,6 +14,7 @@ import { getHeroImages, loadHeroImages, saveHeroImages } from "../utils/siteSett
 import { notifyMetaPixelSettingsChanged, sendMetaCapiPurchase } from "../utils/metaPixel";
 import { supabase } from "../lib/supabase";
 import { getCategories, getCategorySlug, saveCategories } from "../utils/categories";
+import { getProductTypeLabel, inferProductTypeFromCategoryName } from "../utils/productTypes";
 import { convertImageToWebP } from "../utils/media";
 import {
   getNavbarPages,
@@ -477,7 +478,7 @@ const Admin = () => {
       (product) => product.category?.trim().toLocaleLowerCase() === normalizedCategory,
     );
     return categorySettings?.productType
-      || (normalizedCategory === "wallet" ? "wallet" : null)
+      || inferProductTypeFromCategoryName(categoryName)
       || existingProduct?.type
       || "shirt";
   };
@@ -515,8 +516,8 @@ const Admin = () => {
     const productType = products.find((product) => product.id === order.productId)?.type;
     const currentSizeIsValid = ["S", "M", "L", "XL", "XXL"].includes(order.size);
     let initialSize = currentSizeIsValid ? order.size : "";
-    if (productType === "wallet") initialSize = "";
-    else if (productType === "shirt" && !initialSize) initialSize = "M";
+    if (productType !== "shirt") initialSize = "";
+    else if (!initialSize) initialSize = "M";
     setEditingOrder({
       ...order,
       productId: order.productId || "",
@@ -541,7 +542,7 @@ const Admin = () => {
       productName: selectedProduct?.name || current.productName,
       productImage: selectedProduct?.image || current.productImage,
       unitPrice: selectedProduct ? String(selectedProduct.price) : current.unitPrice,
-      size: selectedProduct?.type === "wallet"
+      size: selectedProduct && selectedProduct.type !== "shirt"
         ? ""
         : selectedProduct?.type === "shirt" && !["S", "M", "L", "XL", "XXL"].includes(current.size)
           ? "M"
@@ -864,7 +865,8 @@ const Admin = () => {
       setCategories(savedCategories);
       setNavbarPages(getNavbarPages());
       setCategoryName("");
-      setCategoryNotice(`“${name}” category page was created. Its product type is T-Shirt; you can change this below.`);
+      const productType = inferProductTypeFromCategoryName(name) || "shirt";
+      setCategoryNotice(`“${name}” category page was created. Its product type is ${getProductTypeLabel(productType)}; you can change this below.`);
     } catch (error) {
       setCategoryError(`Could not create category: ${error.message}`);
     } finally {
@@ -1311,7 +1313,7 @@ const Admin = () => {
                 <p className="text-sm text-gray-500">Products</p>
                 <h3 className="mt-2 text-3xl font-bold">{products.length}</h3>
                 <p className="mt-2 text-sm text-gray-500">
-                  T-shirt + Wallet
+                  T-shirt + Wallet + Gadget
                 </p>
               </div>
 
@@ -1616,7 +1618,7 @@ const Admin = () => {
                   </div>
 
                   <div className="p-5">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-red-600">{product.type === "shirt" ? "T-Shirt" : "Wallet"}</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-red-600">{getProductTypeLabel(product.type)}</p>
                     <h4 className="mt-1 font-bold">{product.name}</h4>
                     <p className="mt-1 line-clamp-2 text-sm text-gray-500">{product.description}</p>
 
@@ -1688,7 +1690,13 @@ const Admin = () => {
                   <select
                     id="product-page"
                     name="productPage"
-                    defaultValue={editingProduct?.category || (editingProduct?.type === "wallet" ? "Wallet" : "T-Shirt")}
+                    defaultValue={editingProduct?.category || (
+                      editingProduct?.type === "wallet"
+                        ? "Wallet"
+                        : editingProduct?.type === "gadget"
+                          ? "Gadgets"
+                          : "T-Shirt"
+                    )}
                     className="w-full rounded-xl border px-4 py-3 outline-none focus:border-red-500"
                   >
                     {productPageOptions.map((option) => (
@@ -1963,6 +1971,7 @@ const Admin = () => {
                           >
                             <option value="shirt">T-Shirt</option>
                             <option value="wallet">Wallet</option>
+                            <option value="gadget">Gadget</option>
                           </select>
                         </div>
                       </li>
@@ -2772,7 +2781,7 @@ const Admin = () => {
                     name="size"
                     value={editingOrder.size}
                     onChange={handleEditOrderField}
-                    disabled={products.find((product) => product.id === editingOrder.productId)?.type === "wallet"}
+                    disabled={products.find((product) => product.id === editingOrder.productId)?.type !== "shirt"}
                     className="mt-1 w-full rounded-lg border px-3 py-2 disabled:bg-gray-100"
                   >
                     <option value="">No size</option>

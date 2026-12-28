@@ -1,4 +1,5 @@
 import { supabase } from "../lib/supabase";
+import { normalizeCategoryProductType } from "./productTypes";
 
 const CATEGORIES_STORAGE_KEY = "shoulder-slack-categories";
 const CATEGORIES_SETTING_KEY = "navigation_categories";
@@ -35,17 +36,15 @@ const normalizeCategories = (categories) => {
         .filter((alias) => alias && alias.toLocaleLowerCase() !== name.toLocaleLowerCase())
         .map((alias) => [alias.toLocaleLowerCase(), alias]),
     ).values()];
-    const productType = category.productType === undefined && name.toLocaleLowerCase() === "wallet"
-      ? "wallet"
-      : category.productType;
+    const productType = normalizeCategoryProductType(name, category.productType);
     const showInNav = category.showInNav === undefined ? true : category.showInNav;
     const navOrder = category.navOrder === undefined ? index + 1 : Number(category.navOrder);
 
     if (!name || !slug) throw new Error("Each category needs a name and page address.");
     if (slugs.has(slug)) throw new Error("Category page addresses must be unique.");
     if (typeof showInNav !== "boolean") throw new Error("Category visibility must be enabled or disabled.");
-    if (productType !== undefined && !["shirt", "wallet"].includes(productType)) {
-      throw new Error("Category product type must be T-Shirt or Wallet.");
+    if (productType !== undefined && !["shirt", "wallet", "gadget"].includes(productType)) {
+      throw new Error("Category product type must be T-Shirt, Wallet, or Gadget.");
     }
     if (!Number.isInteger(navOrder) || navOrder < 1) {
       throw new Error("Every category order must be a positive whole number.");

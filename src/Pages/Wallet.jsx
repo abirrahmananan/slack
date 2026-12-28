@@ -3,17 +3,18 @@ import { Link, useNavigate } from "react-router-dom";
 import { getProducts, loadProducts } from "../utils/products";
 import ProductImage from "../components/ProductImage";
 import { useCart } from "../context/useCart";
+import { isWalletProduct } from "../utils/productTypes";
 
 const Wallet = () => {
   const navigate = useNavigate();
   const { addToCart } = useCart();
-  const [wallets, setWallets] = useState(() => getProducts().filter((product) => product.type === "wallet"));
+  const [wallets, setWallets] = useState(() => getProducts().filter(isWalletProduct));
 
   useEffect(() => {
     let active = true;
     loadProducts()
       .then((catalog) => {
-        if (active) setWallets(catalog.filter((product) => product.type === "wallet"));
+        if (active) setWallets(catalog.filter(isWalletProduct));
       })
       .catch((error) => console.error("Could not load products from Supabase:", error));
 
