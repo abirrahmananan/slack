@@ -2227,8 +2227,8 @@ const Admin = () => {
                 <div>
                   <h3 className="text-2xl font-bold">Meta Pixel + Conversions API</h3>
                   <p className="mt-2 max-w-2xl text-sm text-gray-500">
-                    Page views use the browser Pixel. COD Purchase events are sent through the Conversions API only
-                    after an admin approves the order request.
+                    The browser Pixel records PageView, ViewContent, AddToCart, and InitiateCheckout. Purchase is
+                    sent server-side only after an authorized store admin approves a COD order.
                   </p>
                 </div>
                 <span className={`rounded-full px-3 py-1 text-sm font-semibold ${
@@ -2289,7 +2289,8 @@ const Admin = () => {
                         className="w-full rounded-lg border border-gray-300 px-3 py-2.5 outline-none focus:border-red-500"
                       />
                       <p className="mt-1 text-xs text-gray-500">
-                        This token is stored in an admin-only table and is never sent to the browser Pixel.
+                        Use a Meta token with access to this Pixel/data source. It is stored in an admin-only table
+                        and never sent to the browser.
                       </p>
                     </div>
 
@@ -2334,7 +2335,7 @@ const Admin = () => {
                     <span>
                       <span className="block font-semibold text-gray-900">Enable Meta tracking</span>
                       <span className="mt-1 block text-sm text-gray-500">
-                        Send PageView events from the Pixel and Purchase events from CAPI after admin approval.
+                        Send storefront events from the Pixel and approved-order Purchase events through CAPI.
                       </span>
                     </span>
                   </label>

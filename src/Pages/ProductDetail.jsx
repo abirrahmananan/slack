@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import ProductMediaCarousel from "../components/ProductMediaCarousel";
 import { useCart } from "../context/useCart";
 import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
+import { onMetaPixelReady, trackMetaAddToCart, trackMetaViewContent } from "../utils/metaPixel";
 import { getProducts, loadProducts } from "../utils/products";
 
 const SIZES = ["S", "M", "L", "XL", "XXL"];
@@ -15,6 +16,7 @@ const ProductDetail = () => {
   const [size, setSize] = useState("M");
   const [quantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
+  const trackedViewProductId = useRef("");
 
   useEffect(() => {
     let active = true;
@@ -28,6 +30,17 @@ const ProductDetail = () => {
     };
   }, [productId]);
 
+  useEffect(() => {
+    if (!product?.id || trackedViewProductId.current === product.id) return undefined;
+
+    const trackViewContent = () => {
+      if (trackedViewProductId.current !== product.id && trackMetaViewContent(product)) {
+        trackedViewProductId.current = product.id;
+      }
+    };
+    return onMetaPixelReady(trackViewContent);
+  }, [product]);
+
   if (!product) {
     return (
       <main className="mx-auto min-h-[60vh] max-w-3xl px-5 py-20 text-center">
@@ -40,6 +53,7 @@ const ProductDetail = () => {
   const isShirt = product.type === "shirt";
   const addItem = () => {
     addToCart(product, isShirt ? size : null, quantity);
+    trackMetaAddToCart(product, quantity);
     setAdded(true);
     window.setTimeout(() => setAdded(false), 1800);
   };

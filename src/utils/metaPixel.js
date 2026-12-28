@@ -4,6 +4,7 @@ const META_PIXEL_KEYS = ["meta_pixel_enabled", "meta_pixel_id"];
 const ATTRIBUTION_STORAGE_KEY = "shoulder-slack-meta-attribution";
 const PURCHASE_STORAGE_PREFIX = "shoulder-slack-meta-purchase:";
 const PIXEL_RUNTIME_STATE_KEY = "__shoulderSlackMetaPixelRuntime";
+const META_PIXEL_READY_EVENT = "meta-pixel-ready";
 const EVENT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const trackedPurchaseIds = new Set();
 let activePixelId = "";
@@ -99,7 +100,16 @@ export const initializeMetaPixel = (pixelId) => {
     runtimeState.initializedPixelIds.add(validPixelId);
   }
   activePixelId = validPixelId;
+  window.dispatchEvent(new Event(META_PIXEL_READY_EVENT));
   return true;
+};
+
+export const onMetaPixelReady = (listener) => {
+  if (typeof window === "undefined") return () => {};
+
+  window.addEventListener(META_PIXEL_READY_EVENT, listener);
+  if (activePixelId) listener();
+  return () => window.removeEventListener(META_PIXEL_READY_EVENT, listener);
 };
 
 export const disableMetaPixel = () => {
@@ -118,6 +128,74 @@ export const trackMetaPageView = (route = "") => {
   window.fbq("trackSingle", activePixelId, "PageView");
   runtimeState.lastPageViewKey = pageViewKey;
   return true;
+};
+
+const buildMetaCommerceData = (items, value) => {
+  const contents = Array.isArray(items)
+    ? items.filter((item) =>
+      item
+      && typeof item.id === "string"
+      && item.id
+      && Number.isInteger(Number(item.quantity))
+      && Number(item.quantity) > 0
+      && Number.isFinite(Number(item.item_price))
+      && Number(item.item_price) > 0
+    ).map((item) => ({
+      id: item.id,
+      quantity: Number(item.quantity),
+      item_price: Number(item.item_price),
+    }))
+    : [];
+  const numericValue = Number(value);
+  if (!contents.length || !Number.isFinite(numericValue) || numericValue <= 0) return null;
+
+  return {
+    value: numericValue,
+    currency: "BDT",
+    content_type: "product",
+    content_ids: [...new Set(contents.map((item) => item.id))],
+    contents,
+    num_items: contents.reduce((count, item) => count + item.quantity, 0),
+  };
+};
+
+const trackMetaCommerceEvent = (eventName, customData) => {
+  if (!activePixelId || typeof window === "undefined" || !window.fbq || !customData) return false;
+  window.fbq("trackSingle", activePixelId, eventName, customData);
+  return true;
+};
+
+export const trackMetaViewContent = (product) => {
+  const customData = buildMetaCommerceData(
+    [{ id: product?.id, quantity: 1, item_price: product?.price }],
+    product?.price,
+  );
+  if (!customData) return false;
+  if (typeof product.name === "string" && product.name) customData.content_name = product.name;
+  return trackMetaCommerceEvent("ViewContent", customData);
+};
+
+export const trackMetaAddToCart = (product, quantity) => {
+  const itemQuantity = Number(quantity);
+  const customData = buildMetaCommerceData(
+    [{ id: product?.id, quantity: itemQuantity, item_price: product?.price }],
+    Number(product?.price) * itemQuantity,
+  );
+  return trackMetaCommerceEvent("AddToCart", customData);
+};
+
+export const trackMetaInitiateCheckout = (items, value) => {
+  const customData = buildMetaCommerceData(
+    Array.isArray(items)
+      ? items.map((item) => ({
+        id: item?.product?.id,
+        quantity: item?.quantity,
+        item_price: item?.product?.price,
+      }))
+      : [],
+    value,
+  );
+  return trackMetaCommerceEvent("InitiateCheckout", customData);
 };
 
 const getSessionAttribution = () => {

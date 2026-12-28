@@ -2,7 +2,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { submitOrderForReview } from "../utils/orders";
-import { getMetaAttribution } from "../utils/metaPixel";
+import {
+  getMetaAttribution,
+  onMetaPixelReady,
+  trackMetaInitiateCheckout,
+} from "../utils/metaPixel";
 import { useCart } from "../context/useCart";
 import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
 
@@ -11,6 +15,7 @@ const CodFrom = () => {
   const { clearCart } = useCart();
   const turnstileContainer = useRef(null);
   const turnstileWidgetId = useRef(null);
+  const checkoutEventSent = useRef(false);
   const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
   const selectedProduct = location.state?.product;
   const [items, setItems] = useState(() => {
@@ -95,6 +100,31 @@ const CodFrom = () => {
       turnstileWidgetId.current = null;
     };
   }, [turnstileSiteKey]);
+
+  useEffect(() => {
+    if (
+      !items.length
+      || items.some((item) => typeof item?.product?.id !== "string")
+      || checkoutEventSent.current
+    ) return undefined;
+
+    const checkoutSubtotal = items.reduce(
+      (sum, item) => sum + Number(item.product.price) * item.quantity,
+      0,
+    );
+    const checkoutDelivery = Math.max(...items.map((item) =>
+      Number.isFinite(Number(item.product.deliveryCharge))
+        ? Math.max(0, Number(item.product.deliveryCharge))
+        : 60
+    ));
+    const checkoutTotal = checkoutSubtotal + checkoutDelivery;
+    const trackCheckout = () => {
+      if (!checkoutEventSent.current && trackMetaInitiateCheckout(items, checkoutTotal)) {
+        checkoutEventSent.current = true;
+      }
+    };
+    return onMetaPixelReady(trackCheckout);
+  }, [items]);
 
   if (!items.length || items.some((item) => typeof item?.product?.id !== "string")) {
     return <Navigate to="/cart" replace />;

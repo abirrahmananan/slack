@@ -84,6 +84,7 @@ create table if not exists public.meta_capi_events (
   submission_id uuid primary key references public.order_submissions(id) on delete cascade,
   event_id uuid not null,
   status text not null check (status in ('processing', 'sent', 'failed', 'indeterminate')),
+  response jsonb,
   updated_at timestamptz not null default now()
 );
 
@@ -102,6 +103,8 @@ create unique index if not exists order_submissions_meta_event_id_key
 
 alter table public.meta_capi_events
   add column if not exists event_id uuid;
+alter table public.meta_capi_events
+  add column if not exists response jsonb;
 update public.meta_capi_events as events
   set event_id = submissions.meta_event_id
   from public.order_submissions as submissions
