@@ -1,18 +1,15 @@
 import { useNavigate } from "react-router-dom";
 import { Link } from "react-router-dom";
 import ProductImage from "./ProductImage";
-import ProductChoices from "./ProductChoices";
 import { useCart } from "../context/useCart";
 import { useState } from "react";
-import { useProductChoices } from "../hooks/useProductChoices";
 
 const Wallet = ({ product }) => {
   const navigate = useNavigate();
   const { addToCart } = useCart();
-  const { size, setSize, selectedOptions, setOption, choicesComplete } = useProductChoices(product);
   const [added, setAdded] = useState(false);
   const addItem = () => {
-    addToCart(product, size || null, 1, selectedOptions);
+    addToCart(product);
     setAdded(true);
     window.setTimeout(() => setAdded(false), 1500);
   };
@@ -26,26 +23,16 @@ const Wallet = ({ product }) => {
         <p className="mb-3 line-clamp-3 text-xs leading-4 text-gray-500 sm:mb-4 sm:line-clamp-none sm:text-sm sm:leading-6">{product.description}</p>
         <div className="mb-3 text-lg font-bold text-gray-900 sm:mb-5 sm:text-2xl">৳{product.price}</div>
 
-        <ProductChoices
-          product={product}
-          size={size}
-          selectedOptions={selectedOptions}
-          onSizeChange={setSize}
-          onOptionChange={setOption}
-          className="mb-3 sm:mb-5"
-        />
         <button
           type="button"
           onClick={addItem}
-          disabled={!choicesComplete}
           className="mb-2 w-full rounded-lg border border-black px-2 py-2.5 text-sm font-semibold text-black transition hover:bg-gray-100 sm:rounded-xl sm:px-5 sm:py-3 sm:text-base"
         >
-          {added ? "Added to Cart" : !choicesComplete ? "Choose options" : "Add to Cart"}
+          {added ? "Added to Cart" : "Add to Cart"}
         </button>
         <button
           type="button"
-          onClick={() => navigate(`/product/${product.id}`, { state: { product, size: size || null, selectedOptions, openCheckout: true } })}
-          disabled={!choicesComplete}
+          onClick={() => navigate(`/product/${product.id}`, { state: { product, openCheckout: true } })}
           className="w-full rounded-lg bg-black px-2 py-2.5 text-sm font-semibold text-white transition duration-300 hover:bg-red-600 active:scale-95 sm:rounded-xl sm:px-5 sm:py-3 sm:text-base"
         >
           Order Now

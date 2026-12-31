@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import ProductImage from "../components/ProductImage";
-import ProductChoices from "../components/ProductChoices";
 import { useCart } from "../context/useCart";
-import { useProductChoices } from "../hooks/useProductChoices";
 import { trackMetaAddToCart } from "../utils/metaPixel";
 import { isGadgetProduct, isWalletProduct } from "../utils/productTypes";
 import { getCategories, loadCategories } from "../utils/categories";
@@ -41,24 +39,14 @@ const heroSlides = [
 const HomeProductCard = ({ product }) => {
   const { addToCart } = useCart();
   const navigate = useNavigate();
-  const {
-    size,
-    setSize,
-    selectedOptions,
-    setOption,
-    sizeOptions,
-    optionGroups,
-    choicesComplete,
-  } = useProductChoices(product);
   const [added, setAdded] = useState(false);
   const isShirt = product.type === "shirt";
   const oldPrice = Number(product.oldPrice);
   const hasDiscount = Number.isFinite(oldPrice) && oldPrice > Number(product.price);
   const outOfStock = Number(product.stock) === 0;
-  const hasChoices = sizeOptions.length > 0 || optionGroups.length > 0;
 
   const handleAddToCart = () => {
-    addToCart(product, size || null, 1, selectedOptions);
+    addToCart(product);
     trackMetaAddToCart(product, 1);
     setAdded(true);
     window.setTimeout(() => setAdded(false), 1500);
@@ -91,30 +79,21 @@ const HomeProductCard = ({ product }) => {
           )}
         </div>
 
-        <ProductChoices
-          product={product}
-          size={size}
-          selectedOptions={selectedOptions}
-          onSizeChange={setSize}
-          onOptionChange={setOption}
-          className="mt-3"
-        />
-
-        <div className={`${hasChoices ? "mt-3" : "mt-4"} grid grid-cols-1 gap-2 md:grid-cols-2`}>
+        <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
           <button
             type="button"
             onClick={handleAddToCart}
-            disabled={outOfStock || !choicesComplete}
+            disabled={outOfStock}
             className="flex min-h-11 items-center justify-center rounded-lg border border-gray-300 px-1.5 py-2 text-center text-[10px] font-semibold leading-tight text-gray-900 transition hover:border-black hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:px-2 sm:text-sm"
           >
-            {outOfStock ? "Sold out" : added ? "Added" : !choicesComplete ? "Choose options" : "Add to cart"}
+            {outOfStock ? "Sold out" : added ? "Added" : "Add to cart"}
           </button>
           <button
             type="button"
             onClick={() => navigate(`/product/${product.id}`, {
-              state: { product, size: size || null, selectedOptions, openCheckout: true },
+              state: { product, openCheckout: true },
             })}
-            disabled={outOfStock || !choicesComplete}
+            disabled={outOfStock}
             className="flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-pink-200 bg-[linear-gradient(180deg,rgba(255,255,255,0.58)_0%,rgba(255,255,255,0.12)_38%,transparent_46%),linear-gradient(180deg,#f9a8d4_0%,#ec4899_55%,#be185d_100%)] px-3 py-2 text-center text-xs font-bold leading-tight text-white shadow-[0_2px_8px_rgba(219,39,119,0.4),inset_0_1px_2px_rgba(255,255,255,0.8)] transition hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-500 focus-visible:ring-offset-2 active:brightness-95 disabled:cursor-not-allowed disabled:opacity-50 md:px-1.5"
           >
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/30 bg-white/25 shadow-[0_1px_4px_rgba(157,23,77,0.28),inset_0_1px_2px_rgba(255,255,255,0.45)]">

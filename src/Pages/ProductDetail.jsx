@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import CodFrom from "./CodFrom";
 import ProductMediaCarousel from "../components/ProductMediaCarousel";
-import ProductChoices from "../components/ProductChoices";
-import { useProductChoices } from "../hooks/useProductChoices";
 import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
 import { getCategories, getCategorySlug } from "../utils/categories";
 import { onMetaPixelReady, trackMetaViewContent } from "../utils/metaPixel";
@@ -18,13 +16,6 @@ const ProductDetail = () => {
       ? location.state.product
       : getProducts().find((item) => item.id === productId),
   );
-  const {
-    size,
-    setSize,
-    selectedOptions,
-    setOption,
-    choicesComplete,
-  } = useProductChoices(product, location.state?.size, location.state?.selectedOptions);
   const [quantity, setQuantity] = useState(1);
   const [showCheckout, setShowCheckout] = useState(Boolean(location.state?.openCheckout));
   const [checkoutAttempt, setCheckoutAttempt] = useState(() =>
@@ -112,14 +103,6 @@ const ProductDetail = () => {
               )}
             </div>
             <p className="mt-6 leading-7 text-gray-600">{product.description}</p>
-            <ProductChoices
-              product={product}
-              size={size}
-              selectedOptions={selectedOptions}
-              onSizeChange={setSize}
-              onOptionChange={setOption}
-              className="mt-7"
-            />
             <div className="mt-7 flex items-center gap-4">
               <label htmlFor="product-quantity" className="text-sm font-semibold">Quantity</label>
               <input
@@ -142,10 +125,10 @@ const ProductDetail = () => {
             <button
               type="button"
               onClick={openCheckout}
-              disabled={Number(product.stock) === 0 || !choicesComplete}
+              disabled={Number(product.stock) === 0}
               className="mt-8 w-full rounded-xl bg-red-600 px-5 py-3.5 font-bold text-white transition hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {Number(product.stock) === 0 ? "স্টক শেষ" : !choicesComplete ? "অপশন নির্বাচন করুন" : "এখনই কিনুন"}
+              {Number(product.stock) === 0 ? "স্টক শেষ" : "এখনই কিনুন"}
             </button>
           </div>
         </div>
@@ -155,8 +138,6 @@ const ProductDetail = () => {
               key={checkoutAttempt}
               inlineCheckout={{
                 product,
-                size: size || null,
-                selectedOptions,
                 quantity,
                 sessionKey: checkoutAttempt,
               }}
