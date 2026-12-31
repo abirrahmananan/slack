@@ -1,13 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { getProducts, loadProducts } from "../utils/products";
 import ProductImage from "../components/ProductImage";
-import { useCart } from "../context/useCart";
+import ProductPurchaseOptions from "../components/ProductPurchaseOptions";
 import { isWalletProduct } from "../utils/productTypes";
 
 const Wallet = () => {
-  const navigate = useNavigate();
-  const { addToCart } = useCart();
   const [wallets, setWallets] = useState(() => getProducts().filter(isWalletProduct));
 
   useEffect(() => {
@@ -102,19 +100,7 @@ const Wallet = () => {
               >
                 View Details
               </Link>
-              <button
-                type="button"
-                onClick={() => addToCart(wallet)}
-                className="mt-2 w-full rounded-lg border border-black px-2 py-2.5 text-sm font-bold text-black transition hover:bg-gray-100 sm:rounded-xl sm:px-5 sm:py-3 sm:text-base"
-              >
-                Add to Cart
-              </button>
-              <button
-                onClick={() => navigate("/cod-from", { state: { product: { ...wallet, type: "wallet" } } })}
-                className="mt-4 w-full rounded-lg bg-black px-2 py-2.5 text-sm font-bold text-white transition duration-300 hover:bg-red-600 sm:mt-5 sm:rounded-xl sm:px-5 sm:py-3 sm:text-base"
-              >
-                Order Now
-              </button>
+              <ProductPurchaseOptions product={{ ...wallet, type: "wallet" }} />
 
             </div>
           </div>

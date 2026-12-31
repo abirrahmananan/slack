@@ -1,21 +1,36 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
+import CodFrom from "./CodFrom";
 import ProductMediaCarousel from "../components/ProductMediaCarousel";
-import { useCart } from "../context/useCart";
+import ProductChoices from "../components/ProductChoices";
+import { useProductChoices } from "../hooks/useProductChoices";
 import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
-import { onMetaPixelReady, trackMetaAddToCart, trackMetaViewContent } from "../utils/metaPixel";
+import { getCategories, getCategorySlug } from "../utils/categories";
+import { onMetaPixelReady, trackMetaViewContent } from "../utils/metaPixel";
 import { getProducts, loadProducts } from "../utils/products";
-
-const SIZES = ["S", "M", "L", "XL", "XXL"];
+import { isCustomCategoryProductType } from "../utils/productTypes";
 
 const ProductDetail = () => {
   const { productId } = useParams();
-  const navigate = useNavigate();
-  const { addToCart } = useCart();
-  const [product, setProduct] = useState(() => getProducts().find((item) => item.id === productId));
-  const [size, setSize] = useState("M");
+  const location = useLocation();
+  const [product, setProduct] = useState(() =>
+    location.state?.product?.id === productId
+      ? location.state.product
+      : getProducts().find((item) => item.id === productId),
+  );
+  const {
+    size,
+    setSize,
+    selectedOptions,
+    setOption,
+    choicesComplete,
+  } = useProductChoices(product, location.state?.size, location.state?.selectedOptions);
   const [quantity, setQuantity] = useState(1);
-  const [added, setAdded] = useState(false);
+  const [showCheckout, setShowCheckout] = useState(Boolean(location.state?.openCheckout));
+  const [checkoutAttempt, setCheckoutAttempt] = useState(() =>
+    location.state?.openCheckout ? crypto.randomUUID() : "",
+  );
+  const checkoutRef = useRef(null);
   const trackedViewProductId = useRef("");
 
   useEffect(() => {
@@ -41,6 +56,10 @@ const ProductDetail = () => {
     return onMetaPixelReady(trackViewContent);
   }, [product]);
 
+  useEffect(() => {
+    if (showCheckout) checkoutRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [showCheckout]);
+
   if (!product) {
     return (
       <main className="mx-auto min-h-[60vh] max-w-3xl px-5 py-20 text-center">
@@ -51,18 +70,31 @@ const ProductDetail = () => {
   }
 
   const isShirt = product.type === "shirt";
-  const addItem = () => {
-    addToCart(product, isShirt ? size : null, quantity);
-    trackMetaAddToCart(product, quantity);
-    setAdded(true);
-    window.setTimeout(() => setAdded(false), 1800);
+  const isCustomCategoryProduct = isCustomCategoryProductType(product.type);
+  const productCategoryName = typeof product.category === "string" ? product.category.trim() : "";
+  const normalizedProductCategoryName = productCategoryName.toLocaleLowerCase();
+  const productCategoryPage = getCategories().find((category) =>
+    [category.name, ...(category.aliases || [])]
+      .some((name) => name.trim().toLocaleLowerCase() === normalizedProductCategoryName),
+  );
+  const productCategoryPath = `/category/${productCategoryPage?.slug || getCategorySlug(productCategoryName)}`;
+  const openCheckout = () => {
+    if (showCheckout) {
+      checkoutRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    setCheckoutAttempt(crypto.randomUUID());
+    setShowCheckout(true);
   };
 
   return (
     <main className="min-h-screen bg-gray-50 px-5 py-10 sm:py-16">
       <div className="mx-auto max-w-6xl">
-        <Link to={isShirt ? "/tshirt" : "/wallet"} className="mb-6 inline-block text-sm font-semibold text-gray-600 hover:text-red-600">
-          ← Back to {isShirt ? "T-shirts" : "wallets"}
+        <Link
+          to={isShirt ? "/tshirt" : isCustomCategoryProduct ? productCategoryPath : "/wallet"}
+          className="mb-6 inline-block text-sm font-semibold text-gray-600 hover:text-red-600"
+        >
+          ← Back to {isShirt ? "T-shirts" : isCustomCategoryProduct ? product.category : "wallets"}
         </Link>
         <div className="grid overflow-hidden rounded-2xl bg-white shadow-sm lg:grid-cols-2">
           <ProductMediaCarousel
@@ -80,24 +112,14 @@ const ProductDetail = () => {
               )}
             </div>
             <p className="mt-6 leading-7 text-gray-600">{product.description}</p>
-            {isShirt && (
-              <div className="mt-7">
-                <h2 className="mb-3 text-sm font-semibold text-gray-800">Select size</h2>
-                <div className="flex gap-2">
-                  {SIZES.map((item) => (
-                    <button
-                      type="button"
-                      key={item}
-                      onClick={() => setSize(item)}
-                      aria-pressed={size === item}
-                      className={`h-10 min-w-10 rounded-lg border px-3 text-sm font-semibold ${size === item ? "border-black bg-black text-white" : "border-gray-300 hover:border-black"}`}
-                    >
-                      {item}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <ProductChoices
+              product={product}
+              size={size}
+              selectedOptions={selectedOptions}
+              onSizeChange={setSize}
+              onOptionChange={setOption}
+              className="mt-7"
+            />
             <div className="mt-7 flex items-center gap-4">
               <label htmlFor="product-quantity" className="text-sm font-semibold">Quantity</label>
               <input
@@ -119,24 +141,29 @@ const ProductDetail = () => {
             </div>
             <button
               type="button"
-              onClick={addItem}
-              disabled={Number(product.stock) === 0}
-              className="mt-8 w-full rounded-xl bg-black px-5 py-3.5 font-bold text-white transition hover:bg-red-600 disabled:cursor-not-allowed disabled:bg-gray-400"
+              onClick={openCheckout}
+              disabled={Number(product.stock) === 0 || !choicesComplete}
+              className="mt-8 w-full rounded-xl bg-red-600 px-5 py-3.5 font-bold text-white transition hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {Number(product.stock) === 0 ? "Out of stock" : added ? "Added to cart" : "Add to cart"}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/cod-from", {
-                state: { product, size: isShirt ? size : null, quantity },
-              })}
-              disabled={Number(product.stock) === 0}
-              className="mt-3 w-full rounded-xl border border-gray-300 px-5 py-3.5 font-bold text-gray-900 transition hover:border-red-600 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Buy now
+              {Number(product.stock) === 0 ? "স্টক শেষ" : !choicesComplete ? "অপশন নির্বাচন করুন" : "এখনই কিনুন"}
             </button>
           </div>
         </div>
+        {showCheckout && (
+          <section ref={checkoutRef} aria-label="Cash on delivery checkout">
+            <CodFrom
+              key={checkoutAttempt}
+              inlineCheckout={{
+                product,
+                size: size || null,
+                selectedOptions,
+                quantity,
+                sessionKey: checkoutAttempt,
+              }}
+              onCancel={() => setShowCheckout(false)}
+            />
+          </section>
+        )}
       </div>
     </main>
   );

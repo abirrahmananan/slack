@@ -1,6 +1,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
+import ProductChoices from "../components/ProductChoices";
 import { submitOrderForReview } from "../utils/orders";
 import {
   getMetaAttribution,
@@ -9,25 +10,32 @@ import {
 } from "../utils/metaPixel";
 import { useCart } from "../context/useCart";
 import { MAX_CART_ITEM_QUANTITY } from "../context/cartState";
+import { getProductChoiceKey, hasCompleteProductChoices } from "../utils/productOptions";
 
-const CodFrom = () => {
+const CodFrom = ({ inlineCheckout, onCancel }) => {
   const location = useLocation();
   const { clearCart } = useCart();
   const turnstileContainer = useRef(null);
   const turnstileWidgetId = useRef(null);
   const checkoutEventSent = useRef(false);
   const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-  const selectedProduct = location.state?.product;
+  const checkoutState = inlineCheckout || location.state || {};
+  const selectedProduct = checkoutState.product;
   const [items, setItems] = useState(() => {
-    if (Array.isArray(location.state?.items) && location.state.items.length) {
-      return location.state.items;
+    if (Array.isArray(checkoutState.items) && checkoutState.items.length) {
+      return checkoutState.items;
     }
     return selectedProduct?.id
       ? [{
-        key: `${selectedProduct.id}-${location.state?.size || ""}`,
+        key: getProductChoiceKey(
+          selectedProduct.id,
+          checkoutState.size,
+          checkoutState.selectedOptions,
+        ),
         product: selectedProduct,
-        size: location.state?.size || null,
-        quantity: location.state?.quantity || 1,
+        size: checkoutState.size || null,
+        selectedOptions: checkoutState.selectedOptions || {},
+        quantity: checkoutState.quantity || 1,
       }]
       : [];
   });
@@ -41,17 +49,18 @@ const CodFrom = () => {
     const storageKey = "shoulder-slack-order-idempotency";
     try {
       const saved = JSON.parse(sessionStorage.getItem(storageKey) || "null");
-      if (saved?.locationKey === location.key && typeof saved.key === "string") {
+      const checkoutKey = inlineCheckout?.sessionKey || location.key;
+      if (saved?.locationKey === checkoutKey && typeof saved.key === "string") {
         return saved.key;
       }
       const key = crypto.randomUUID();
-      sessionStorage.setItem(storageKey, JSON.stringify({ locationKey: location.key, key }));
+      sessionStorage.setItem(storageKey, JSON.stringify({ locationKey: checkoutKey, key }));
       return key;
     } catch {
       return crypto.randomUUID();
     }
   });
-  const isCartCheckout = Boolean(location.state?.fromCart);
+  const isCartCheckout = Boolean(checkoutState.fromCart);
 
   useEffect(() => {
     if (!turnstileSiteKey) return undefined;
@@ -152,6 +161,10 @@ const CodFrom = () => {
       setOrderError("অর্ডার জমা দেওয়ার আগে মানব যাচাইকরণ সম্পন্ন করুন।");
       return;
     }
+    if (items.some((item) => !hasCompleteProductChoices(item.product, item.size, item.selectedOptions))) {
+      setOrderError("প্রতিটি পণ্যের জন্য সব অপশন নির্বাচন করুন।");
+      return;
+    }
     setIsSubmitting(true);
     try {
       const submission = await submitOrderForReview({
@@ -161,7 +174,8 @@ const CodFrom = () => {
         items: items.map((item) => ({
           productId: item.product.id,
           quantity: item.quantity,
-          size: item.product.type === "shirt" ? item.size : null,
+          size: item.size || null,
+          selectedOptions: item.selectedOptions || {},
         })),
         turnstileToken,
         honeypot: formData.get("website"),
@@ -190,9 +204,19 @@ const CodFrom = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 px-4 py-10 sm:py-14">
+    <div className={inlineCheckout ? "mt-10 scroll-mt-24" : "min-h-screen bg-gray-50 px-4 py-10 sm:py-14"}>
 
       <div className="mx-auto max-w-6xl">
+
+        {inlineCheckout && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="mb-5 text-sm font-semibold text-gray-600 hover:text-red-600"
+          >
+            ← Back to product
+          </button>
+        )}
 
         {/* শিরোনাম */}
         <div className="mb-8 max-w-2xl">
@@ -307,26 +331,18 @@ const CodFrom = () => {
                 <div className="min-w-0 flex-1">
                   <h3 className="font-bold text-gray-900">{item.product.name}</h3>
                   <p className="mt-1 text-sm text-gray-500">প্রতি পিস ৳{item.product.price}</p>
-                  {item.product.type === "shirt" && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {["S", "M", "L", "XL", "XXL"].map((option) => (
-                        <button
-                          type="button"
-                          key={option}
-                          onClick={() => setItems((currentItems) => currentItems.map((currentItem) =>
-                            currentItem.key === item.key ? { ...currentItem, size: option } : currentItem))}
-                          aria-pressed={item.size === option}
-                          className={`h-9 min-w-10 rounded-md border text-sm font-semibold transition ${
-                            item.size === option
-                              ? "border-black bg-black text-white"
-                              : "border-gray-300 hover:border-black"
-                          }`}
-                        >
-                          {option}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <ProductChoices
+                    product={item.product}
+                    size={item.size}
+                    selectedOptions={item.selectedOptions || {}}
+                    onSizeChange={(size) => setItems((currentItems) => currentItems.map((currentItem) =>
+                      currentItem.key === item.key ? { ...currentItem, size: size || null } : currentItem))}
+                    onOptionChange={(name, value) => setItems((currentItems) => currentItems.map((currentItem) =>
+                      currentItem.key === item.key
+                        ? { ...currentItem, selectedOptions: { ...(currentItem.selectedOptions || {}), [name]: value } }
+                        : currentItem))}
+                    className="mt-3"
+                  />
                   <div className="mt-3 flex items-center gap-3">
                     <span className="text-sm font-semibold text-gray-700">পরিমাণ</span>
                     <button

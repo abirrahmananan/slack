@@ -1,5 +1,6 @@
 import { withSupabase } from "npm:@supabase/server@1.9.1";
 import { getClientIpAddress } from "../_shared/client-ip.js";
+import { parseSelectedOptions, validateProductChoices } from "./productChoices.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -85,7 +86,12 @@ export default {
     return jsonResponse({ error: "Your cart is empty or contains too many items." }, 400);
   }
 
-  const requestedItems: Array<{ productId: string; quantity: number; size: string | null }> = [];
+  const requestedItems: Array<{
+    productId: string;
+    quantity: number;
+    size: string | null;
+    selectedOptions: Record<string, string>;
+  }> = [];
   for (const item of rawItems) {
     if (!item || typeof item !== "object") {
       return jsonResponse({ error: "One or more cart items are invalid." }, 400);
@@ -93,18 +99,27 @@ export default {
     const candidate = item as Record<string, unknown>;
     const productId = cleanString(candidate.productId, 36);
     const quantity = candidate.quantity;
-    const size = candidate.size === null ? null : cleanString(candidate.size, 8);
+    const size = candidate.size === null || candidate.size === undefined
+      ? null
+      : cleanString(candidate.size, 80);
+    const selectedOptions = parseSelectedOptions(candidate.selectedOptions);
     if (
       !productId
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(productId)
       || !Number.isInteger(quantity)
       || Number(quantity) < 1
       || Number(quantity) > 10
-      || (candidate.size !== null && !["S", "M", "L", "XL", "XXL"].includes(size || ""))
+      || (candidate.size !== null && candidate.size !== undefined && !size)
+      || !selectedOptions
     ) {
       return jsonResponse({ error: "One or more cart items are invalid. Review the cart and try again." }, 400);
     }
-    requestedItems.push({ productId: productId.toLowerCase(), quantity: Number(quantity), size });
+    requestedItems.push({
+      productId: productId.toLowerCase(),
+      quantity: Number(quantity),
+      size,
+      selectedOptions,
+    });
   }
 
   const turnstileSecret = Deno.env.get("TURNSTILE_SECRET_KEY");
@@ -200,7 +215,7 @@ export default {
   const productIds = [...new Set(requestedItems.map((item) => item.productId))];
   const { data: products, error: productsError } = await adminClient
     .from("products")
-    .select("id,name,image,type,price,stock,delivery_charge")
+    .select("id,name,image,type,price,stock,delivery_charge,size_options,option_groups")
     .in("id", productIds);
   if (productsError) {
     console.error("Could not verify checkout products.", productsError.code || "Unknown database error.");
@@ -213,11 +228,18 @@ export default {
     if (!product || Number(product.stock) < 1) {
       return jsonResponse({ error: "A selected product is no longer available. Refresh the page and review your cart." }, 409);
     }
-    if (product.type === "shirt" && !item.size) {
-      return jsonResponse({ error: "Select a size for each T-shirt in your cart." }, 400);
+    const choiceValidation = validateProductChoices(
+      product.size_options,
+      product.option_groups,
+      item.size,
+      item.selectedOptions,
+    );
+    if (choiceValidation === "invalid-catalog") {
+      console.error("A catalog product has invalid choice settings.", product.id);
+      return jsonResponse({ error: "A product's choices could not be verified. Please contact the store." }, 500);
     }
-    if (product.type !== "shirt" && item.size) {
-      return jsonResponse({ error: "A selected product has an invalid size. Refresh the page and try again." }, 400);
+    if (choiceValidation === "invalid-selection") {
+      return jsonResponse({ error: "Select valid choices for each product in your cart." }, 400);
     }
     if (!Number.isFinite(Number(product.price)) || Number(product.price) <= 0) {
       console.error("A catalog product has an invalid price.", product.id);
@@ -247,6 +269,7 @@ export default {
       product_image: product.image,
       quantity: item.quantity,
       size: item.size,
+      selected_options: item.selectedOptions,
       unit_price: unitPrice,
       delivery_charge: itemDeliveryCharge,
       total: itemTotal,

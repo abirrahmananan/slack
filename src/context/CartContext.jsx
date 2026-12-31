@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { CartContext, normalizeCartQuantity } from "./cartState";
+import { getProductChoiceKey, normalizeSelectedOptions } from "../utils/productOptions";
 
 const CART_STORAGE_KEY = "shoulder-slack-cart";
 
@@ -9,7 +10,15 @@ const readCart = () => {
     return Array.isArray(cart)
       ? cart
         .filter((item) => item && typeof item.key === "string" && item.product && typeof item.product.id === "string")
-        .map((item) => ({ ...item, quantity: normalizeCartQuantity(item.quantity) }))
+        .map((item) => {
+          const selectedOptions = normalizeSelectedOptions(item.selectedOptions);
+          return {
+            ...item,
+            key: getProductChoiceKey(item.product.id, item.size, selectedOptions),
+            selectedOptions,
+            quantity: normalizeCartQuantity(item.quantity),
+          };
+        })
       : [];
   } catch {
     return [];
@@ -30,12 +39,13 @@ export const CartProvider = ({ children }) => {
   const value = useMemo(() => ({
     items,
     itemCount: items.reduce((count, item) => count + normalizeCartQuantity(item.quantity), 0),
-    addToCart(product, size = null, quantity = 1) {
+    addToCart(product, size = null, quantity = 1, selectedOptions = {}) {
       if (!product || typeof product.id !== "string") {
         console.error("A cart item must have a valid product ID.");
         return;
       }
-      const key = `${product.id}-${size || ""}`;
+      const normalizedOptions = normalizeSelectedOptions(selectedOptions);
+      const key = getProductChoiceKey(product.id, size, normalizedOptions);
       const requestedQuantity = normalizeCartQuantity(quantity);
       setItems((currentItems) => {
         const existingItem = currentItems.find((item) => item.key === key);
@@ -44,7 +54,13 @@ export const CartProvider = ({ children }) => {
             ? { ...item, quantity: normalizeCartQuantity(item.quantity + requestedQuantity) }
             : item);
         }
-        return [...currentItems, { key, product, size, quantity: requestedQuantity }];
+        return [...currentItems, {
+          key,
+          product,
+          size,
+          selectedOptions: normalizedOptions,
+          quantity: requestedQuantity,
+        }];
       });
     },
     updateQuantity(key, quantity) {

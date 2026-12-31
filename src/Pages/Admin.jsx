@@ -14,13 +14,26 @@ import { getHeroImages, loadHeroImages, saveHeroImages } from "../utils/siteSett
 import { notifyMetaPixelSettingsChanged, sendMetaCapiPurchase } from "../utils/metaPixel";
 import { supabase } from "../lib/supabase";
 import { getCategories, getCategorySlug, saveCategories } from "../utils/categories";
-import { getProductTypeLabel, inferProductTypeFromCategoryName } from "../utils/productTypes";
+import {
+  getCategoryProductTypeId,
+  getProductTypeLabel,
+  inferProductTypeFromCategoryName,
+  isCustomCategoryProductType,
+} from "../utils/productTypes";
 import { convertImageToWebP } from "../utils/media";
 import {
   getNavbarPages,
   loadNavbarConfiguration,
   saveNavbarPages,
 } from "../utils/navigation";
+import TagInput from "../components/TagInput";
+import ProductChoices from "../components/ProductChoices";
+import {
+  DEFAULT_SHIRT_SIZE_OPTIONS,
+  getProductSizeOptions,
+  normalizeOptionTags,
+  normalizeProductOptionGroups,
+} from "../utils/productOptions";
 
 const formatOrderDate = (createdAt) => {
   const date = new Date(createdAt);
@@ -35,6 +48,9 @@ const formatOrderTime = (createdAt) => {
     ? "—"
     : new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(date);
 };
+
+const formatSelectedOptions = (options = {}) =>
+  Object.entries(options).map(([name, value]) => `${name}: ${value}`).join(", ");
 
 const getOrderDateKey = (createdAt) => {
   const date = new Date(createdAt);
@@ -82,6 +98,10 @@ const Admin = () => {
   const [purchaseRetryId, setPurchaseRetryId] = useState("");
   const [products, setProducts] = useState(getProducts);
   const [editingProduct, setEditingProduct] = useState(null);
+  const [hasSizeOptions, setHasSizeOptions] = useState(false);
+  const [sizeOptions, setSizeOptions] = useState([]);
+  const [hasOptionGroups, setHasOptionGroups] = useState(false);
+  const [optionGroups, setOptionGroups] = useState([]);
   const [search, setSearch] = useState("");
   const [productError, setProductError] = useState("");
   const [productNotice, setProductNotice] = useState("");
@@ -113,6 +133,15 @@ const Admin = () => {
   const [metaPixelError, setMetaPixelError] = useState("");
   const [metaPixelNotice, setMetaPixelNotice] = useState("");
   const [hasLoadedMetaPixelSettings, setHasLoadedMetaPixelSettings] = useState(false);
+
+  const setProductChoiceFields = (product = null) => {
+    const sizes = getProductSizeOptions(product);
+    const groups = product?.optionGroups || [];
+    setSizeOptions(sizes);
+    setHasSizeOptions(sizes.length > 0);
+    setOptionGroups(groups.map((group) => ({ name: group.name, values: [...group.values] })));
+    setHasOptionGroups(groups.length > 0);
+  };
   const [isSavingMetaPixel, setIsSavingMetaPixel] = useState(false);
   const [aiAgentTab, setAiAgentTab] = useState("Overview");
   const [aiAgentSettings, setAiAgentSettings] = useState({
@@ -469,6 +498,20 @@ const Admin = () => {
       .filter((name) => typeof name === "string" && name.trim())
       .map((name) => [name.trim().toLocaleLowerCase(), name.trim()]),
   ).values()];
+  const categoryProductTypeOptions = [
+    { value: "shirt", label: "T-Shirt" },
+    { value: "wallet", label: "Wallet" },
+    { value: "gadget", label: "Gadget" },
+    ...new Map(
+      categories
+        .map((category) => category.productType)
+        .filter(isCustomCategoryProductType)
+        .map((productType) => [
+          productType,
+          { value: productType, label: getProductTypeLabel(productType, categories) },
+        ]),
+    ).values(),
+  ];
   const getCategoryProductType = (categoryName) => {
     const normalizedCategory = categoryName.toLocaleLowerCase();
     const categorySettings = categories.find(
@@ -513,16 +556,17 @@ const Admin = () => {
   const handleOpenOrderEditor = (order) => {
     setOrdersError("");
     setOrdersNotice("");
-    const productType = products.find((product) => product.id === order.productId)?.type;
-    const currentSizeIsValid = ["S", "M", "L", "XL", "XXL"].includes(order.size);
+    const product = products.find((item) => item.id === order.productId);
+    const orderSizes = product ? getProductSizeOptions(product) : [];
+    const currentSizeIsValid = orderSizes.includes(order.size);
     let initialSize = currentSizeIsValid ? order.size : "";
-    if (productType !== "shirt") initialSize = "";
-    else if (!initialSize) initialSize = "M";
+    if (!initialSize) initialSize = orderSizes[0] || "";
     setEditingOrder({
       ...order,
       productId: order.productId || "",
       quantity: String(order.quantity),
       size: initialSize,
+      selectedOptions: order.selectedOptions || {},
       unitPrice: String(order.unitPrice),
       deliveryCharge: String(order.deliveryCharge),
     });
@@ -536,17 +580,15 @@ const Admin = () => {
   const handleEditOrderProduct = (event) => {
     const productId = event.target.value;
     const selectedProduct = products.find((product) => product.id === productId);
+    const availableSizes = selectedProduct ? getProductSizeOptions(selectedProduct) : [];
     setEditingOrder((current) => ({
       ...current,
       productId,
       productName: selectedProduct?.name || current.productName,
       productImage: selectedProduct?.image || current.productImage,
       unitPrice: selectedProduct ? String(selectedProduct.price) : current.unitPrice,
-      size: selectedProduct && selectedProduct.type !== "shirt"
-        ? ""
-        : selectedProduct?.type === "shirt" && !["S", "M", "L", "XL", "XXL"].includes(current.size)
-          ? "M"
-          : current.size,
+      size: availableSizes.includes(current.size) ? current.size : availableSizes[0] || "",
+      selectedOptions: {},
     }));
   };
 
@@ -762,6 +804,21 @@ const Admin = () => {
       setProductError("Choose a product type and store page.");
       return;
     }
+    let savedSizeOptions;
+    let savedOptionGroups;
+    try {
+      savedSizeOptions = hasSizeOptions ? normalizeOptionTags(sizeOptions) : [];
+      if (hasSizeOptions && !savedSizeOptions.length) {
+        throw new Error("Add at least one size choice or turn off the size option.");
+      }
+      savedOptionGroups = hasOptionGroups ? normalizeProductOptionGroups(optionGroups) : [];
+      if (hasOptionGroups && !savedOptionGroups.length) {
+        throw new Error("Add at least one named option group or turn off additional choices.");
+      }
+    } catch (error) {
+      setProductError(error.message);
+      return;
+    }
     if (hasNewVideo && !["video/mp4", "video/webm", "video/quicktime"].includes(videoFile.type)) {
       setProductError("Choose an MP4, WebM, or QuickTime video.");
       return;
@@ -802,6 +859,8 @@ const Admin = () => {
         image,
         backImage,
         video,
+        sizeOptions: savedSizeOptions,
+        optionGroups: savedOptionGroups,
       };
 
       if (editingProduct) await updateProduct(editingProduct.id, productData);
@@ -811,6 +870,7 @@ const Admin = () => {
       setProductNotice(editingProduct ? "Product updated." : "Product added to the catalog.");
       setProductError("");
       setEditingProduct(null);
+      setProductChoiceFields();
       form.reset();
       setActiveMenu("Products");
     } catch (error) {
@@ -856,17 +916,19 @@ const Admin = () => {
         (highestOrder, category, index) => Math.max(highestOrder, Number(category.navOrder) || index + 1),
         0,
       ) + 1;
-      const savedCategories = await saveCategories([...categories, {
+      const productType = inferProductTypeFromCategoryName(name) || getCategoryProductTypeId(slug);
+      const newCategory = {
         name,
         slug,
+        productType,
         showInNav: true,
         navOrder,
-      }]);
+      };
+      const savedCategories = await saveCategories([...categories, newCategory]);
       setCategories(savedCategories);
       setNavbarPages(getNavbarPages());
       setCategoryName("");
-      const productType = inferProductTypeFromCategoryName(name) || "shirt";
-      setCategoryNotice(`“${name}” category page was created. Its product type is ${getProductTypeLabel(productType)}; you can change this below.`);
+      setCategoryNotice(`“${name}” category page was created. Its product type is ${getProductTypeLabel(productType, [...categories, newCategory])}; you can change this below.`);
     } catch (error) {
       setCategoryError(`Could not create category: ${error.message}`);
     } finally {
@@ -922,6 +984,33 @@ const Admin = () => {
       setCategoryNotice(`Category page renamed to “${name}”. Its existing URL and product assignments are preserved.`);
     } catch (error) {
       setCategoryError(`Could not rename category page: ${error.message}`);
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
+
+  const handleDeleteCategory = async (category) => {
+    if (!window.confirm(`Delete the "${category.name}" page? Products and their category assignments will be kept.`)) return;
+
+    setCategoryError("");
+    setCategoryNotice("");
+    setIsSavingCategory(true);
+    try {
+      const savedCategories = await saveCategories(
+        categories.filter((item) => item.slug !== category.slug),
+      );
+      setCategories(savedCategories);
+
+      try {
+        setNavbarPages(await saveNavbarPages(getNavbarPages()));
+      } catch (error) {
+        setCategoryError(`The page was deleted, but navbar settings could not be updated: ${error.message}`);
+        return;
+      }
+
+      setCategoryNotice(`“${category.name}” page deleted. Its products and category assignments were kept.`);
+    } catch (error) {
+      setCategoryError(`Could not delete category page: ${error.message}`);
     } finally {
       setIsSavingCategory(false);
     }
@@ -1361,7 +1450,13 @@ const Admin = () => {
                         <td className="px-5 py-4 font-semibold">#{order.id}</td>
                         <td className="px-5 py-4 whitespace-nowrap">{formatOrderDate(order.createdAt)}</td>
                         <td className="px-5 py-4">{order.customerName}</td>
-                        <td className="px-5 py-4">{order.productName}</td>
+                        <td className="px-5 py-4">
+                          {order.productName}
+                          {order.size && <span className="block text-xs text-gray-500">Size: {order.size}</span>}
+                          {formatSelectedOptions(order.selectedOptions) && (
+                            <span className="block text-xs text-gray-500">{formatSelectedOptions(order.selectedOptions)}</span>
+                          )}
+                        </td>
                         <td className="px-5 py-4 font-semibold">৳{order.total}</td>
                         <td className="px-5 py-4">{order.status}</td>
                       </tr>
@@ -1442,6 +1537,9 @@ const Admin = () => {
                                 <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">Product</dt>
                                 <dd className="mt-0.5 break-words text-gray-800">
                                   {order.productName} × {order.quantity}{order.size ? ` / ${order.size}` : ""}
+                                  {formatSelectedOptions(order.selectedOptions) && (
+                                    <span className="block text-sm text-gray-500">{formatSelectedOptions(order.selectedOptions)}</span>
+                                  )}
                                 </dd>
                               </div>
                               <div className="min-w-0 sm:col-span-2">
@@ -1483,7 +1581,12 @@ const Admin = () => {
                                 <td className="whitespace-nowrap p-4">{formatOrderTime(order.createdAt)}</td>
                                 <td className="p-4">{order.customerName}</td>
                                 <td className="p-4">{order.phone}</td>
-                                <td className="p-4">{order.productName} ({order.quantity}){order.size ? ` / ${order.size}` : ""}</td>
+                                <td className="p-4">
+                                  {order.productName} ({order.quantity}){order.size ? ` / ${order.size}` : ""}
+                                  {formatSelectedOptions(order.selectedOptions) && (
+                                    <span className="block text-xs text-gray-500">{formatSelectedOptions(order.selectedOptions)}</span>
+                                  )}
+                                </td>
                                 <td className="p-4">{[order.address, order.district].filter(Boolean).join(", ")}</td>
                                 <td className="p-4 font-semibold">৳{order.total}</td>
                                 <td className="p-4">{renderOrderStatus(order, `desktop-order-status-${order.id}`)}</td>
@@ -1543,6 +1646,9 @@ const Admin = () => {
                           <li key={`${submission.id}-${index}`} className="flex items-center justify-between gap-4 py-3 text-sm">
                             <span className="text-gray-700">
                               {item.productName} × {item.quantity}{item.size ? ` / ${item.size}` : ""}
+                              {formatSelectedOptions(item.selectedOptions) && (
+                                <span className="block text-xs text-gray-500">{formatSelectedOptions(item.selectedOptions)}</span>
+                              )}
                             </span>
                             <span className="whitespace-nowrap font-medium">৳{item.total.toFixed(2)}</span>
                           </li>
@@ -1591,6 +1697,7 @@ const Admin = () => {
                   setProductError("");
                   setProductNotice("");
                   setEditingProduct(null);
+                  setProductChoiceFields({ type: "shirt" });
                   setActiveMenu("Add Product");
                 }}
                 className="rounded-xl bg-black px-5 py-3 font-semibold text-white hover:bg-red-600"
@@ -1618,7 +1725,7 @@ const Admin = () => {
                   </div>
 
                   <div className="p-5">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-red-600">{getProductTypeLabel(product.type)}</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-red-600">{getProductTypeLabel(product.type, categories)}</p>
                     <h4 className="mt-1 font-bold">{product.name}</h4>
                     <p className="mt-1 line-clamp-2 text-sm text-gray-500">{product.description}</p>
 
@@ -1633,6 +1740,7 @@ const Admin = () => {
                           setProductError("");
                           setProductNotice("");
                           setEditingProduct(product);
+                          setProductChoiceFields(product);
                           setActiveMenu("Add Product");
                         }}
                         className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold hover:border-black"
@@ -1697,6 +1805,13 @@ const Admin = () => {
                           ? "Gadgets"
                           : "T-Shirt"
                     )}
+                    onChange={(event) => {
+                      if (editingProduct) return;
+                      const selectedPage = productPageOptions.find((option) => option.value === event.target.value);
+                      const isShirtPage = selectedPage?.type === "shirt";
+                      setSizeOptions(isShirtPage ? DEFAULT_SHIRT_SIZE_OPTIONS : []);
+                      setHasSizeOptions(isShirtPage);
+                    }}
                     className="w-full rounded-xl border px-4 py-3 outline-none focus:border-red-500"
                   >
                     {productPageOptions.map((option) => (
@@ -1780,6 +1895,85 @@ const Admin = () => {
                     className="w-full rounded-xl border px-4 py-3 outline-none focus:border-red-500"
                   ></textarea>
                 </div>
+
+                <section className="space-y-4 rounded-xl border border-gray-200 p-4">
+                  <label className="flex items-start gap-3 text-sm font-medium text-gray-800">
+                    <input
+                      type="checkbox"
+                      checked={hasSizeOptions}
+                      onChange={(event) => setHasSizeOptions(event.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-red-600"
+                    />
+                    <span>Does this product have sizes? <span className="font-normal text-gray-500">(optional)</span></span>
+                  </label>
+                  {hasSizeOptions && (
+                    <div className="pl-7">
+                      <TagInput
+                        label="Available sizes"
+                        values={sizeOptions}
+                        onChange={setSizeOptions}
+                        placeholder="Type a size, then press Enter or Add"
+                      />
+                      <p className="mt-1 text-xs text-gray-500">Use text or numbers, for example S, M, 10, or 12.</p>
+                    </div>
+                  )}
+                </section>
+
+                <section className="space-y-4 rounded-xl border border-gray-200 p-4">
+                  <label className="flex items-start gap-3 text-sm font-medium text-gray-800">
+                    <input
+                      type="checkbox"
+                      checked={hasOptionGroups}
+                      onChange={(event) => setHasOptionGroups(event.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-red-600"
+                    />
+                    <span>Does this product have additional choices? <span className="font-normal text-gray-500">(optional)</span></span>
+                  </label>
+                  {hasOptionGroups && (
+                    <div className="space-y-4 pl-7">
+                      {optionGroups.map((group, index) => (
+                        <div key={index} className="space-y-3 rounded-lg bg-gray-50 p-3">
+                          <div className="flex items-end gap-2">
+                            <label className="min-w-0 flex-1 text-sm font-medium text-gray-700">
+                              Choice name
+                              <input
+                                type="text"
+                                value={group.name}
+                                maxLength={60}
+                                onChange={(event) => setOptionGroups((current) => current.map((item, itemIndex) =>
+                                  itemIndex === index ? { ...item, name: event.target.value } : item))}
+                                placeholder="Color, Material, or Style"
+                                className="mt-1 w-full rounded-lg border px-3 py-2"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setOptionGroups((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                              aria-label={`Remove option group ${group.name || index + 1}`}
+                              className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-600 hover:bg-white"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                          <TagInput
+                            label="Choices"
+                            values={group.values}
+                            onChange={(values) => setOptionGroups((current) => current.map((item, itemIndex) =>
+                              itemIndex === index ? { ...item, values } : item))}
+                            placeholder="Type a choice, then press Enter or Add"
+                          />
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setOptionGroups((current) => [...current, { name: "", values: [] }])}
+                        className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50"
+                      >
+                        Add choice group
+                      </button>
+                    </div>
+                  )}
+                </section>
 
                 <div className="grid gap-5 sm:grid-cols-2">
                   <div>
@@ -1866,6 +2060,7 @@ const Admin = () => {
                     type="button"
                     onClick={() => {
                       setEditingProduct(null);
+                      setProductChoiceFields();
                       setProductError("");
                       setActiveMenu("Products");
                     }}
@@ -1948,14 +2143,24 @@ const Admin = () => {
                               {isSavingCategory ? "Saving..." : "Rename"}
                             </button>
                           </form>
-                          <a
-                            href={`/category/${category.slug}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-sm font-medium text-red-600 hover:underline"
-                          >
-                            View page
-                          </a>
+                          <div className="flex items-center gap-3">
+                            <a
+                              href={`/category/${category.slug}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sm font-medium text-red-600 hover:underline"
+                            >
+                              View page
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCategory(category)}
+                              disabled={isSavingCategory}
+                              className="rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-600 transition hover:border-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              Delete Page
+                            </button>
+                          </div>
                         </div>
                         <div>
                           <label htmlFor={`category-product-type-${category.slug}`} className="mb-1 block text-sm font-medium text-gray-700">
@@ -1969,9 +2174,9 @@ const Admin = () => {
                             )))}
                             className="w-full rounded-lg border px-3 py-2 outline-none focus:border-red-500 sm:max-w-xs"
                           >
-                            <option value="shirt">T-Shirt</option>
-                            <option value="wallet">Wallet</option>
-                            <option value="gadget">Gadget</option>
+                            {categoryProductTypeOptions.map((option) => (
+                              <option key={option.value} value={option.value}>{option.label}</option>
+                            ))}
                           </select>
                         </div>
                       </li>
@@ -2775,19 +2980,20 @@ const Admin = () => {
                     className="mt-1 w-full rounded-lg border px-3 py-2"
                   />
                 </label>
-                <label className="block text-sm font-medium text-gray-700">
-                  Size
-                  <select
-                    name="size"
-                    value={editingOrder.size}
-                    onChange={handleEditOrderField}
-                    disabled={products.find((product) => product.id === editingOrder.productId)?.type !== "shirt"}
-                    className="mt-1 w-full rounded-lg border px-3 py-2 disabled:bg-gray-100"
-                  >
-                    <option value="">No size</option>
-                    {["S", "M", "L", "XL", "XXL"].map((size) => <option key={size}>{size}</option>)}
-                  </select>
-                </label>
+                <div className="block text-sm font-medium text-gray-700 sm:col-span-2">
+                  <p>Product choices</p>
+                  <ProductChoices
+                    product={products.find((product) => product.id === editingOrder.productId)}
+                    size={editingOrder.size}
+                    selectedOptions={editingOrder.selectedOptions || {}}
+                    onSizeChange={(size) => setEditingOrder((current) => ({ ...current, size }))}
+                    onOptionChange={(name, value) => setEditingOrder((current) => ({
+                      ...current,
+                      selectedOptions: { ...(current.selectedOptions || {}), [name]: value },
+                    }))}
+                    className="mt-1"
+                  />
+                </div>
                 <label className="block text-sm font-medium text-gray-700">
                   Unit price (৳)
                   <input

@@ -30,7 +30,7 @@ const Cart = () => {
         <h1 className="mb-8 text-3xl font-black text-gray-900">Your Cart</h1>
         <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
           <div className="space-y-4">
-            {items.map(({ key, product, size, quantity }) => (
+            {items.map(({ key, product, size, selectedOptions = {}, quantity }) => (
               <article key={key} className="flex gap-4 rounded-xl border border-gray-200 bg-white p-4">
                 <Link to={`/product/${product.id}`} className="h-24 w-24 shrink-0 overflow-hidden rounded-lg bg-gray-100 sm:h-32 sm:w-32">
                   <img src={product.image} alt={product.name} className="h-full w-full object-cover" />
@@ -38,6 +38,9 @@ const Cart = () => {
                 <div className="min-w-0 flex-1">
                   <Link to={`/product/${product.id}`} className="font-bold text-gray-900 hover:text-red-600">{product.name}</Link>
                   {size && <p className="mt-1 text-sm text-gray-500">Size: {size}</p>}
+                  {Object.entries(selectedOptions).map(([name, value]) => (
+                    <p key={name} className="mt-1 text-sm text-gray-500">{name}: {value}</p>
+                  ))}
                   <p className="mt-1 font-semibold text-red-600">৳{product.price}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-3">
                     <label htmlFor={`quantity-${key}`} className="text-sm text-gray-600">Qty</label>

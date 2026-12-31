@@ -43,9 +43,6 @@ const normalizeCategories = (categories) => {
     if (!name || !slug) throw new Error("Each category needs a name and page address.");
     if (slugs.has(slug)) throw new Error("Category page addresses must be unique.");
     if (typeof showInNav !== "boolean") throw new Error("Category visibility must be enabled or disabled.");
-    if (productType !== undefined && !["shirt", "wallet", "gadget"].includes(productType)) {
-      throw new Error("Category product type must be T-Shirt, Wallet, or Gadget.");
-    }
     if (!Number.isInteger(navOrder) || navOrder < 1) {
       throw new Error("Every category order must be a positive whole number.");
     }

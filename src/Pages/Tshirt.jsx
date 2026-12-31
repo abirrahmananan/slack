@@ -1,12 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { getProducts, loadProducts } from "../utils/products";
 import ProductImage from "../components/ProductImage";
-import { useCart } from "../context/useCart";
+import ProductPurchaseOptions from "../components/ProductPurchaseOptions";
 
 const TShirt = () => {
-  const navigate = useNavigate();
-  const { addToCart } = useCart();
   const [products, setProducts] = useState(() => getProducts().filter((product) => product.type === "shirt"));
   const [activeCategory, setActiveCategory] = useState("All");
   const categories = [...new Set(products.map((product) => product.category).filter(Boolean))].sort();
@@ -26,10 +24,6 @@ const TShirt = () => {
       active = false;
     };
   }, []);
-  const openCheckout = (product) => navigate("/cod-from", {
-    state: { product: { ...product, type: "shirt" } },
-  });
-
   return (
     <div className="min-h-screen bg-gray-50">
 
@@ -82,7 +76,7 @@ const TShirt = () => {
             {visibleProducts.map((product) => (
               <div
                 key={product.id}
-                className="group min-w-0 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm transition duration-300 hover:-translate-y-1 hover:shadow-xl sm:rounded-2xl sm:hover:-translate-y-2 sm:hover:shadow-2xl"
+                className="group min-w-0 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-md transition duration-300 hover:-translate-y-1 hover:shadow-xl sm:rounded-2xl sm:hover:-translate-y-2 sm:hover:shadow-2xl"
               >
 
                 {/* Image */}
@@ -135,15 +129,6 @@ const TShirt = () => {
                     )}
                   </div>
 
-                  {/* Sizes */}
-                  <div className="mt-3 flex flex-wrap gap-1.5 sm:mt-4 sm:gap-2">
-                    {["S", "M", "L", "XL", "XXL"].map((size) => (
-                      <span key={size} className="rounded-md border px-2 py-1 text-[10px] sm:px-2.5 sm:text-xs">
-                        {size}
-                      </span>
-                    ))}
-                  </div>
-
                   {/* Order */}
                   <Link
                     to={`/product/${product.id}`}
@@ -151,16 +136,7 @@ const TShirt = () => {
                   >
                     View Details
                   </Link>
-                  <button
-                    type="button"
-                    onClick={() => addToCart(product, "M")}
-                    className="mt-2 w-full rounded-lg border border-black px-2 py-2.5 text-sm font-bold text-black transition hover:bg-gray-100 sm:rounded-xl sm:px-5 sm:py-3.5 sm:text-base"
-                  >
-                    Add to Cart (M)
-                  </button>
-                  <button onClick={() => openCheckout(product)} className="mt-4 w-full rounded-lg bg-black px-2 py-2.5 text-sm font-bold text-white transition hover:bg-red-600 sm:mt-5 sm:rounded-xl sm:px-5 sm:py-3.5 sm:text-base">
-                    Order Now
-                  </button>
+                  <ProductPurchaseOptions product={product} />
                 </div>
               </div>
             ))}

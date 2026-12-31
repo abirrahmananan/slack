@@ -2,7 +2,7 @@ create table if not exists public.products (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   description text not null default '',
-  type text not null constraint products_type_check check (type in ('shirt', 'wallet', 'gadget')),
+  type text not null constraint products_type_check check (length(trim(type)) > 0),
   category text not null default '',
   price numeric(10, 2) not null check (price > 0),
   old_price numeric(10, 2),
@@ -10,6 +10,8 @@ create table if not exists public.products (
   image text not null,
   stock integer not null default 0 check (stock >= 0),
   delivery_charge numeric(10, 2) not null default 60 check (delivery_charge >= 0),
+  size_options jsonb not null default '[]'::jsonb,
+  option_groups jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now()
 );
 
@@ -25,11 +27,11 @@ begin
 
   if product_type_constraint is null then
     alter table public.products
-      add constraint products_type_check check (type in ('shirt', 'wallet', 'gadget'));
-  elsif position('gadget' in lower(product_type_constraint)) = 0 then
+      add constraint products_type_check check (length(trim(type)) > 0);
+  elsif position('length' in lower(product_type_constraint)) = 0 then
     alter table public.products drop constraint products_type_check;
     alter table public.products
-      add constraint products_type_check check (type in ('shirt', 'wallet', 'gadget'));
+      add constraint products_type_check check (length(trim(type)) > 0);
   end if;
 end;
 $$;
@@ -47,6 +49,25 @@ alter table public.products
 
 alter table public.products
   add column if not exists delivery_charge numeric(10, 2) not null default 60 check (delivery_charge >= 0);
+
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'products'
+      and column_name = 'size_options'
+  ) then
+    alter table public.products
+      add column size_options jsonb not null default '[]'::jsonb;
+    update public.products
+      set size_options = '["S", "M", "L", "XL", "XXL"]'::jsonb
+      where type = 'shirt';
+  end if;
+  alter table public.products
+    add column if not exists option_groups jsonb not null default '[]'::jsonb;
+end;
+$$;
 
 create table if not exists public.store_admins (
   user_id uuid primary key references auth.users(id) on delete cascade
@@ -77,6 +98,7 @@ create table if not exists public.orders (
   product_image text,
   quantity integer not null check (quantity > 0),
   size text,
+  selected_options jsonb not null default '{}'::jsonb,
   unit_price numeric(10, 2) not null check (unit_price > 0),
   delivery_charge numeric(10, 2) not null check (delivery_charge >= 0),
   total numeric(10, 2) not null check (total > 0),
@@ -145,6 +167,37 @@ alter table public.orders
   add column if not exists source_submission_id uuid references public.order_submissions(id);
 alter table public.orders
   add column if not exists product_id uuid references public.products(id) on delete set null;
+alter table public.orders
+  add column if not exists selected_options jsonb not null default '{}'::jsonb;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.products'::regclass
+      and conname = 'products_size_options_array_check'
+  ) then
+    alter table public.products
+      add constraint products_size_options_array_check check (jsonb_typeof(size_options) = 'array');
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.products'::regclass
+      and conname = 'products_option_groups_array_check'
+  ) then
+    alter table public.products
+      add constraint products_option_groups_array_check check (jsonb_typeof(option_groups) = 'array');
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.orders'::regclass
+      and conname = 'orders_selected_options_object_check'
+  ) then
+    alter table public.orders
+      add constraint orders_selected_options_object_check check (jsonb_typeof(selected_options) = 'object');
+  end if;
+end;
+$$;
 
 create index if not exists order_submissions_status_created_at_idx
   on public.order_submissions(status, created_at);
@@ -181,7 +234,7 @@ grant insert (product_id) on public.orders to authenticated;
 grant select on public.orders to authenticated;
 grant update (
   customer_name, phone, address, product_id, product_name, product_image,
-  quantity, size, unit_price, delivery_charge, total, status
+  quantity, size, selected_options, unit_price, delivery_charge, total, status
 ) on public.orders to authenticated;
 grant delete on public.orders to authenticated;
 revoke all on public.order_submissions from anon, authenticated;
@@ -372,6 +425,7 @@ create trigger restore_order_stock_before_delete
   for each row
   execute function public.sync_order_product_stock();
 
+drop function if exists public.edit_order(text, text, text, text, uuid, integer, text, numeric, numeric, text);
 create or replace function public.edit_order(
   p_order_id text,
   p_customer_name text,
@@ -380,6 +434,7 @@ create or replace function public.edit_order(
   p_product_id uuid,
   p_quantity integer,
   p_size text,
+  p_selected_options jsonb,
   p_unit_price numeric,
   p_delivery_charge numeric,
   p_status text
@@ -393,6 +448,9 @@ declare
   current_order public.orders%rowtype;
   selected_product public.products%rowtype;
   normalized_size text := nullif(trim(p_size), '');
+  normalized_options jsonb := coalesce(p_selected_options, '{}'::jsonb);
+  requested_option record;
+  option_value text;
   next_product_name text;
   next_product_image text;
 begin
@@ -435,17 +493,31 @@ begin
     if not found then
       raise exception 'Selected product was not found.';
     end if;
-    if selected_product.type = 'shirt'
-      and (normalized_size is null or normalized_size not in ('S', 'M', 'L', 'XL', 'XXL')) then
-      raise exception 'Select a valid size for this T-shirt.';
+    if jsonb_array_length(selected_product.size_options) > 0
+      and (normalized_size is null or not (selected_product.size_options @> jsonb_build_array(normalized_size))) then
+      raise exception 'Select a valid size for this product.';
     end if;
-    if selected_product.type <> 'shirt' and normalized_size is not null then
+    if jsonb_array_length(selected_product.size_options) = 0 and normalized_size is not null then
       raise exception 'This product does not use a size.';
     end if;
+    if jsonb_typeof(normalized_options) <> 'object'
+      or jsonb_object_length(normalized_options) <> jsonb_array_length(selected_product.option_groups) then
+      raise exception 'Select all valid choices for this product.';
+    end if;
+    for requested_option in
+      select group_value->>'name' as option_name, group_value->'values' as option_values
+      from jsonb_array_elements(selected_product.option_groups) as groups(group_value)
+    loop
+      option_value := normalized_options->>requested_option.option_name;
+      if option_value is null
+        or not (requested_option.option_values @> jsonb_build_array(option_value)) then
+        raise exception 'Select all valid choices for this product.';
+      end if;
+    end loop;
     next_product_name := selected_product.name;
     next_product_image := selected_product.image;
   else
-    if normalized_size is not null and normalized_size not in ('S', 'M', 'L', 'XL', 'XXL') then
+    if normalized_size is not null and length(normalized_size) > 80 then
       raise exception 'Order size is invalid.';
     end if;
     next_product_name := current_order.product_name;
@@ -461,6 +533,7 @@ begin
       product_image = next_product_image,
       quantity = p_quantity,
       size = normalized_size,
+      selected_options = normalized_options,
       unit_price = round(p_unit_price, 2),
       delivery_charge = round(p_delivery_charge, 2),
       total = round(p_unit_price * p_quantity + p_delivery_charge, 2),
@@ -534,7 +607,7 @@ begin
   with inserted_orders as (
     insert into public.orders (
       id, product_id, customer_name, phone, address, product_name, product_image,
-      quantity, size, unit_price, delivery_charge, total, source_submission_id
+      quantity, size, selected_options, unit_price, delivery_charge, total, source_submission_id
     )
     select
       'ORD-' || gen_random_uuid()::text,
@@ -546,6 +619,7 @@ begin
       line.value->>'product_image',
       (line.value->>'quantity')::integer,
       nullif(line.value->>'size', ''),
+      coalesce(line.value->'selected_options', '{}'::jsonb),
       (line.value->>'unit_price')::numeric,
       (line.value->>'delivery_charge')::numeric,
       (line.value->>'total')::numeric,
@@ -595,8 +669,8 @@ revoke all on function public.approve_order_submission(uuid) from public, anon;
 grant execute on function public.approve_order_submission(uuid) to authenticated;
 revoke all on function public.reject_order_submission(uuid) from public, anon;
 grant execute on function public.reject_order_submission(uuid) to authenticated;
-revoke all on function public.edit_order(text, text, text, text, uuid, integer, text, numeric, numeric, text) from public, anon;
-grant execute on function public.edit_order(text, text, text, text, uuid, integer, text, numeric, numeric, text) to authenticated;
+revoke all on function public.edit_order(text, text, text, text, uuid, integer, text, jsonb, numeric, numeric, text) from public, anon;
+grant execute on function public.edit_order(text, text, text, text, uuid, integer, text, jsonb, numeric, numeric, text) to authenticated;
 
 insert into storage.buckets (id, name, public)
 values ('product-images', 'product-images', true)

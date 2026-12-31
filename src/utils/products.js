@@ -179,6 +179,8 @@ const fromDatabaseProduct = (row) => ({
   video: row.video || null,
   stock: row.stock,
   deliveryCharge: row.delivery_charge === null || row.delivery_charge === undefined ? 60 : Number(row.delivery_charge),
+  sizeOptions: Array.isArray(row.size_options) ? row.size_options : [],
+  optionGroups: Array.isArray(row.option_groups) ? row.option_groups : [],
 });
 
 const toDatabaseProduct = (product) => ({
@@ -194,6 +196,8 @@ const toDatabaseProduct = (product) => ({
   video: product.video ?? null,
   stock: product.stock,
   delivery_charge: Number.isFinite(Number(product.deliveryCharge)) ? Number(product.deliveryCharge) : 60,
+  size_options: Array.isArray(product.sizeOptions) ? product.sizeOptions : [],
+  option_groups: Array.isArray(product.optionGroups) ? product.optionGroups : [],
 });
 
 export const loadProducts = async () => {
